@@ -11,6 +11,7 @@ Do not set any of ``MICROSOFT_CLIENT_ID`` / ``GOOGLE_CLIENT_ID`` /
 (enterprise-gated) 5-user SSO instead of this module.
 """
 
+import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.routing import APIRoute
 from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
 from fastapi_sso.sso.generic import create_provider
+from loguru import logger
 
 from . import config as cfg
 
@@ -191,6 +193,44 @@ def _set_session_cookie(response: RedirectResponse, jwt_token: str) -> None:
     )
 
 
+async def _upsert_user(openid: OpenID, user_id: str, user_role: str, prisma_client: Any) -> None:
+    """Create or refresh the LiteLLM user row for an SSO login.
+
+    New users go through LiteLLM's own ``insert_sso_user`` (budgets,
+    ``default_internal_user_params``); existing ones get email and role from
+    the IdP. Failures are logged and never block the login.
+
+    Args:
+        openid: The identity the IdP returned.
+        user_id: The LiteLLM user id (the lower-cased email).
+        user_role: The role mapped from the IdP groups.
+        prisma_client: LiteLLM's database client, or ``None`` without a DB.
+    """
+    if prisma_client is None:
+        return
+    try:
+        table = prisma_client.db.litellm_usertable
+        if await table.find_unique(where={"user_id": user_id}) is None:
+            from litellm.proxy._types import SSOUserDefinedValues
+            from litellm.proxy.management_endpoints.ui_sso import insert_sso_user
+
+            await insert_sso_user(
+                result_openid=openid,
+                user_defined_values=SSOUserDefinedValues(
+                    models=[],
+                    user_id=user_id,
+                    user_email=user_id,
+                    user_role=user_role,
+                    max_budget=None,
+                    budget_duration=None,
+                ),
+            )
+        else:
+            await table.update(where={"user_id": user_id}, data={"user_email": user_id, "user_role": user_role})
+    except Exception:
+        logger.exception("littlessollm: could not upsert LiteLLM user {}", user_id)
+
+
 @router.get("/my-sso/login")
 async def my_sso_login() -> RedirectResponse:
     """Start the OIDC login flow by redirecting to the IdP.
@@ -234,7 +274,7 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
         raise HTTPException(status_code=401, detail="SSO returned no user email")
 
     user_email = openid.email.lower()
-    user_id = openid.id or user_email
+    user_id = user_email
 
     allowed_domain = cfg.oidc().get("allowed_email_domain")
     if allowed_domain and not user_email.endswith("@" + allowed_domain):
@@ -260,6 +300,8 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
     )
     from litellm.proxy.utils import get_custom_url, get_server_root_path
     from litellm.types.proxy.ui_sso import ReturnedUITokenObject
+
+    await _upsert_user(openid, user_id, user_role, prisma_client)
 
     response = await generate_key_helper_fn(
         request_type="key",
@@ -307,16 +349,67 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
 UI_DISCOVERY_PATHS = ("/.well-known/litellm-ui-config", "/litellm/.well-known/litellm-ui-config")
 
 
-async def ui_config_with_sso() -> Any:
-    """LiteLLM's UI discovery document, with ``sso_configured`` set.
+PASSWORD_LOGIN_COOKIE = "littlessollm_password_login"
+
+
+def _auto_redirect_wanted() -> bool:
+    """Whether LiteLLM is configured to send the login page straight to SSO.
 
     Returns:
-        LiteLLM's own response with ``sso_configured=True``, so the dashboard
-        enables its "Login with SSO" button.
+        ``True`` if ``AUTO_REDIRECT_UI_LOGIN_TO_SSO`` or
+        ``general_settings.auto_redirect_ui_login_to_sso`` is set.
+    """
+    from litellm.proxy.proxy_server import general_settings
+
+    return (
+        os.getenv("AUTO_REDIRECT_UI_LOGIN_TO_SSO", "false").lower() == "true"
+        or general_settings.get("auto_redirect_ui_login_to_sso", False) is True
+    )
+
+
+async def ui_config_with_sso(request: Request) -> Any:
+    """LiteLLM's UI discovery document, with SSO reported as configured.
+
+    Args:
+        request: The discovery request; a password-login cookie suppresses the
+            auto-redirect.
+
+    Returns:
+        LiteLLM's own response with ``sso_configured=True`` (enabling the
+        "Login with SSO" button) and ``auto_redirect_to_sso`` resolved the way
+        LiteLLM would if its own SSO were configured.
     """
     from litellm.proxy.discovery_endpoints.ui_discovery_endpoints import get_ui_config
 
-    return (await get_ui_config()).model_copy(update={"sso_configured": True})
+    auto = _auto_redirect_wanted() and PASSWORD_LOGIN_COOKIE not in request.cookies
+    return (await get_ui_config()).model_copy(update={"sso_configured": True, "auto_redirect_to_sso": auto})
+
+
+@router.get("/my-sso/password-login")
+async def my_sso_password_login(request: Request) -> RedirectResponse:
+    """Open the username/password form despite the SSO auto-redirect.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        A redirect to the dashboard login page, with a 10-minute cookie that
+        switches the auto-redirect off.
+    """
+    from litellm.proxy.utils import get_custom_url
+
+    redirect = RedirectResponse(
+        url=get_custom_url(request_base_url=str(request.base_url), route="ui/login/"), status_code=303
+    )
+    redirect.set_cookie(
+        key=PASSWORD_LOGIN_COOKIE,
+        value="1",
+        max_age=600,
+        secure=not cfg.oidc()["redirect_uri"].startswith("http://"),
+        httponly=True,
+        samesite="lax",
+    )
+    return redirect
 
 
 def install_ui_discovery_override(app: FastAPI) -> None:

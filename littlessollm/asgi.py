@@ -22,6 +22,9 @@ Important:
 """
 
 from . import config as cfg
+from . import print_banner
+
+print_banner("littlessollm")
 
 # Must run before LiteLLM's startup event reads CONFIG_FILE_PATH.
 cfg.export_litellm_config_path()

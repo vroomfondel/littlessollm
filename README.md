@@ -170,6 +170,23 @@ JWT reaches LiteLLM unchanged, which rejects it):
 4. Get-or-create virtual key (`generate_key_helper_fn`), cached per `sub`.
 5. Header → `Bearer sk-...`, LiteLLM handles spend/team/limits.
 
+## Login flow (UI)
+
+1. "Login with SSO" (or `/my-sso/login`) → IdP → `/my-sso/callback`.
+2. The callback creates or updates the LiteLLM user (`user_id` = lower-cased
+   email, role from `ui_sso.role_map`) via LiteLLM's own `insert_sso_user`.
+3. It mints a UI session key and sets the `token` cookie (not HttpOnly: the
+   dashboard reads it via `document.cookie`).
+
+littlessollm answers `/.well-known/litellm-ui-config` with
+`sso_configured: true`, which LiteLLM itself only reports when its own
+(enterprise-gated) SSO env vars are set. With
+`general_settings.auto_redirect_ui_login_to_sso: true` (or
+`AUTO_REDIRECT_UI_LOGIN_TO_SSO=true`) the login page goes straight to the
+IdP. For the username/password form (e.g. `admin` + master key) open
+`/my-sso/password-login`: it sets a 10-minute cookie that suppresses the
+redirect and forwards to `/ui/login/`.
+
 ## Key lifecycle
 
 Cache TTL = token_remaining - skew ; key duration = token_remaining +
@@ -179,8 +196,9 @@ forces a fresh mint.
 ## Version fragility (MIT APIs, but verify after upgrades)
 
 `ReturnedUITokenObject` + HS256/master_key cookie; `generate_key_helper_fn`
-signature; `fastapi_sso.sso.generic.create_provider`; the `CONFIG_FILE_PATH`
-lookup in `proxy_startup_event`. All four are
+signature; `insert_sso_user`; the `get_ui_config` discovery route;
+`fastapi_sso.sso.generic.create_provider`; the `CONFIG_FILE_PATH`
+lookup in `proxy_startup_event`. All of them are
 currently mirrored exactly, but they're internal MIT APIs without a
 stability guarantee — double-check after litellm/fastapi-sso upgrades.
 
@@ -253,9 +271,10 @@ Example: [`k8s-deploy/k8s-upstream-initcontainer.yaml`](k8s-deploy/k8s-upstream-
 1. **Init container `install-littlessollm`** (official image): the image
    ships no `pip`, so `python3 -m ensurepip` first (offline, only inside the
    init container), then
-   `pip install --no-deps --target /opt/lsso 'littlessollm>=X'` into an
-   `emptyDir`. `--no-deps` is enough: `fastapi-sso`, `PyJWT`, `PyYAML`,
-   `starlette` and `cryptography` are already part of the official image.
+   `pip install --no-deps --target /opt/lsso 'littlessollm>=X' loguru` into
+   an `emptyDir`. `--no-deps` is enough: `fastapi-sso`, `PyJWT`, `PyYAML`,
+   `starlette`, `cryptography` and `tabulate` are already part of the
+   official image; `loguru` is not, so it is named explicitly.
    A failed install (PyPI unreachable) does not fail the pod.
 2. **Init container `migrate`**: `litellm --config /app/config.yaml
    --skip_server_startup` runs the Prisma migrations, which the uvicorn

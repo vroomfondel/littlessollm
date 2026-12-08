@@ -4,8 +4,9 @@
 #
 # Flow inside the pod:
 #   1. initContainer install-littlessollm: ensurepip (the upstream image ships
-#      no pip) + `pip install --no-deps --target /opt/lsso littlessollm>=...`.
-#      --no-deps, because fastapi-sso, PyJWT, PyYAML and starlette are in the image.
+#      no pip) + `pip install --no-deps --target /opt/lsso littlessollm>=... loguru`.
+#      --no-deps, because fastapi-sso, PyJWT, PyYAML, starlette and tabulate are in
+#      the image; loguru is not, so it is named explicitly (it has no deps itself).
 #      If that fails (PyPI unreachable), the initContainer still exits with 0.
 #   2. initContainer migrate: `litellm --skip_server_startup` runs the Prisma
 #      migrations; the uvicorn start doesn't.
@@ -65,7 +66,7 @@ spec:
             - -c
             - >-
               { python3 -m ensurepip --upgrade >/dev/null
-              && python3 -m pip install --quiet --disable-pip-version-check --no-deps --target /opt/lsso 'littlessollm>=0.0.4'; }
+              && python3 -m pip install --quiet --disable-pip-version-check --no-deps --target /opt/lsso 'littlessollm>=0.0.4' loguru; }
               || echo "WARN: pip install littlessollm failed"
           volumeMounts:
             - {name: lsso, mountPath: /opt/lsso}

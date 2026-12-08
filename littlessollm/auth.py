@@ -63,7 +63,10 @@ class _Cache:
         if url:
             import redis.asyncio as aioredis
 
-            self._redis = aioredis.from_url(url, decode_responses=True)
+            # Redis.from_url (classmethod), not the module-level from_url: the
+            # latter is unannotated in redis 5 (the version litellm pins), which
+            # mypy rejects as an untyped call.
+            self._redis = aioredis.Redis.from_url(url, decode_responses=True)
 
     async def get(self, key: str) -> str | None:
         """Fetch a cached value.
@@ -76,12 +79,14 @@ class _Cache:
         """
         if self._redis is not None:
             raw = await self._redis.get(key)
-            # decode_responses=True guarantees str at runtime; PyJWT's/
-            # redis-py's stubs still allow bytes, so narrow explicitly
-            # rather than widening this method's return type to Any.
+            # decode_responses=True guarantees str at runtime, but redis-py's
+            # annotations allow bytes (redis 8) or plain Any (redis 5), so
+            # narrow explicitly rather than widening this method's return type.
+            if raw is None:
+                return None
             if isinstance(raw, bytes):
                 return raw.decode()
-            return raw
+            return str(raw)
         item = self._mem.get(key)
         if not item:
             return None
