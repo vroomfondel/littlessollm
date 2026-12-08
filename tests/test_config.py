@@ -158,3 +158,18 @@ def test_api_auth_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secti
     config._mapping_cache.mtime = None
 
     assert config.api_auth_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, None),
+        ({"LITELLM_CONFIG": "/app/config.yaml"}, "/app/config.yaml"),
+        ({"CONFIG_FILE_PATH": "/etc/explicit.yaml"}, "/etc/explicit.yaml"),
+        ({"LITELLM_CONFIG": "/app/config.yaml", "CONFIG_FILE_PATH": "/etc/explicit.yaml"}, "/etc/explicit.yaml"),
+        ({"LITELLM_CONFIG": "", "CONFIG_FILE_PATH": ""}, ""),
+    ],
+)
+def test_export_litellm_config_path(environ: dict[str, str], expected: str | None) -> None:
+    assert config.export_litellm_config_path(environ) == expected
+    assert environ.get("CONFIG_FILE_PATH") == expected

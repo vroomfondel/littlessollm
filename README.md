@@ -82,12 +82,20 @@ ConfigMap/Secret updates take effect without a pod restart.
 
 ```bash
 export IDP_MAPPING_CONFIG=/etc/litellm/idp-mapping.yaml
-export LITELLM_CONFIG=/app/config.yaml
+export LITELLM_CONFIG=/app/config.yaml   # exported as CONFIG_FILE_PATH, see below
 # Secrets via env/secret: OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, REDIS_URL, LITELLM_MASTER_KEY
 
 # via wrapper (recommended; loads *_FILE secrets, then runs uvicorn):
 littlessollm-entrypoint uvicorn littlessollm.asgi:app --host 0.0.0.0 --port 4000
 ```
+
+Started via uvicorn instead of the `litellm` CLI, LiteLLM's own startup
+event still builds the router, but only from `CONFIG_FILE_PATH` (or
+`WORKER_CONFIG`). `littlessollm.asgi` therefore copies `LITELLM_CONFIG` to
+`CONFIG_FILE_PATH` before importing LiteLLM; an explicit `CONFIG_FILE_PATH`
+wins. The uvicorn start also skips LiteLLM's DB migrations: run
+`litellm --config /app/config.yaml --skip_server_startup` first, e.g. as an
+init container with the same image.
 
 ## litellm's own secrets from files (entrypoint wrapper)
 
@@ -171,7 +179,8 @@ forces a fresh mint.
 ## Version fragility (MIT APIs, but verify after upgrades)
 
 `ReturnedUITokenObject` + HS256/master_key cookie; `generate_key_helper_fn`
-signature; `fastapi_sso.sso.generic.create_provider`. All three are
+signature; `fastapi_sso.sso.generic.create_provider`; the `CONFIG_FILE_PATH`
+lookup in `proxy_startup_event`. All four are
 currently mirrored exactly, but they're internal MIT APIs without a
 stability guarantee — double-check after litellm/fastapi-sso upgrades.
 

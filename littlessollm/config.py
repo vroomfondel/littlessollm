@@ -21,6 +21,7 @@ file ownership and mode instead.
 
 import os
 import threading
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from typing import TypedDict, cast
 
@@ -250,6 +251,27 @@ def api_auth_enabled() -> bool:
         their behaviour.
     """
     return bool(api_auth().get("enabled", True))
+
+
+def export_litellm_config_path(environ: MutableMapping[str, str] | None = None) -> str | None:
+    """Hand ``LITELLM_CONFIG`` to LiteLLM's own startup as ``CONFIG_FILE_PATH``.
+
+    LiteLLM's ``proxy_startup_event`` builds the router (model list, general
+    settings, callbacks) only from ``CONFIG_FILE_PATH`` or ``WORKER_CONFIG``;
+    parsing the file anywhere else leaves the router without models. An
+    explicitly set ``CONFIG_FILE_PATH`` wins.
+
+    Args:
+        environ: Environment to read and update; defaults to ``os.environ``.
+
+    Returns:
+        The config path LiteLLM will load, or ``None`` if neither is set.
+    """
+    env = os.environ if environ is None else environ
+    path = env.get("LITELLM_CONFIG")
+    if path and not env.get("CONFIG_FILE_PATH"):
+        env["CONFIG_FILE_PATH"] = path
+    return env.get("CONFIG_FILE_PATH")
 
 
 # ---------------------------------------------------------------------------

@@ -5,4 +5,4 @@ add-on for LiteLLM. No `litellm_enterprise` import, no enterprise license
 gate bypassed — see README.md for the full design rationale.
 """
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
