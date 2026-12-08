@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: setting up python env
         id: python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
@@ -28,7 +28,7 @@ jobs:
       # on the runner image would silently break a stale venv.
       - name: cache venv
         id: venv-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .venv
           key: venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
@@ -45,16 +45,16 @@ jobs:
     needs: setup
     steps:
       - name: checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: setting up python env
         id: python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
       - name: restore venv
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .venv
           key: venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
@@ -71,16 +71,16 @@ jobs:
     needs: setup
     steps:
       - name: checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: setting up python env
         id: python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
       - name: restore venv
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .venv
           key: venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
