@@ -187,6 +187,14 @@ IdP. For the username/password form (e.g. `admin` + master key) open
 `/my-sso/password-login`: it sets a 10-minute cookie that suppresses the
 redirect and forwards to `/ui/login/`.
 
+Logout: point `PROXY_LOGOUT_URL` at `/my-sso/logout`. The dashboard revokes
+its session key and lands on a small page: "Done" keeps the IdP session
+(the auto-redirect stays off for this browser session, so "Login with SSO"
+signs in again without a password), "Also sign out of <IdP>" ends the IdP
+session via its `end_session_endpoint` and returns to `/ui/`. The IdP must
+allow `<proxy>/ui/` as a post-logout redirect URI; `oidc.display_name` names
+the IdP on that page.
+
 ## Key lifecycle
 
 Cache TTL = token_remaining - skew ; key duration = token_remaining +

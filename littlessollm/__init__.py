@@ -25,7 +25,7 @@ from tabulate import tabulate
 if TYPE_CHECKING:
     from loguru import Record
 
-__version__ = "0.0.7"
+__version__ = "0.0.8"
 
 __all__ = ["__version__", "configure_logging", "print_banner"]
 

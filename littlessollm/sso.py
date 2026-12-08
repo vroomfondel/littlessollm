@@ -11,14 +11,16 @@ Do not set any of ``MICROSOFT_CLIENT_ID`` / ``GOOGLE_CLIENT_ID`` /
 (enterprise-gated) 5-user SSO instead of this module.
 """
 
+import html
 import os
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
 from fastapi_sso.sso.generic import create_provider
@@ -35,6 +37,7 @@ class _DiscoveryCache:
 
     url: str | None = None
     document: DiscoveryDocument | None = None
+    end_session_endpoint: str | None = None
 
 
 _discovery_cache = _DiscoveryCache()
@@ -59,6 +62,7 @@ async def _discovery() -> DiscoveryDocument:
             "token_endpoint": data["token_endpoint"],
             "userinfo_endpoint": data["userinfo_endpoint"],
         }
+        _discovery_cache.end_session_endpoint = data.get("end_session_endpoint")
         _discovery_cache.url = url
     assert _discovery_cache.document is not None  # set immediately above
     return _discovery_cache.document
@@ -343,6 +347,7 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
     dashboard = get_custom_url(request_base_url=str(request.base_url), route="ui/") + "?login=success"
     redirect = RedirectResponse(url=dashboard, status_code=303)
     _set_session_cookie(redirect, jwt_token)
+    redirect.delete_cookie(PASSWORD_LOGIN_COOKIE)
     return redirect
 
 
@@ -385,6 +390,11 @@ async def ui_config_with_sso(request: Request) -> Any:
     return (await get_ui_config()).model_copy(update={"sso_configured": True, "auto_redirect_to_sso": auto})
 
 
+def _secure_cookies() -> bool:
+    """Whether cookies get the ``Secure`` flag (any non-``http://`` redirect URI)."""
+    return not cfg.oidc()["redirect_uri"].startswith("http://")
+
+
 @router.get("/my-sso/password-login")
 async def my_sso_password_login(request: Request) -> RedirectResponse:
     """Open the username/password form despite the SSO auto-redirect.
@@ -402,14 +412,94 @@ async def my_sso_password_login(request: Request) -> RedirectResponse:
         url=get_custom_url(request_base_url=str(request.base_url), route="ui/login/"), status_code=303
     )
     redirect.set_cookie(
-        key=PASSWORD_LOGIN_COOKIE,
-        value="1",
-        max_age=600,
-        secure=not cfg.oidc()["redirect_uri"].startswith("http://"),
-        httponly=True,
-        samesite="lax",
+        key=PASSWORD_LOGIN_COOKIE, value="1", max_age=600, secure=_secure_cookies(), httponly=True, samesite="lax"
     )
     return redirect
+
+
+_LOGOUT_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signed out</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; background: #f3f4f6; margin: 0;
+         display: flex; align-items: center; justify-content: center; min-height: 100vh; }}
+  main {{ background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 32px;
+         width: min(420px, 90vw); text-align: center; }}
+  h1 {{ font-size: 1.4rem; margin: 0 0 8px; }}
+  p {{ color: #4b5563; margin: 0 0 24px; }}
+  a {{ display: block; padding: 10px; border-radius: 6px; text-decoration: none; margin-top: 12px; }}
+  .primary {{ background: #111827; color: #fff; }}
+  .secondary {{ border: 1px solid #d1d5db; color: #111827; }}
+</style>
+</head>
+<body>
+<main>
+  <h1>You are signed out of LiteLLM</h1>
+  <p>Your {idp} session is still active: signing in again will not ask for a password.</p>
+  <a class="primary" href="{local}">Done</a>
+  <a class="secondary" href="{idp_logout}">Also sign out of {idp}</a>
+</main>
+</body>
+</html>
+"""
+
+
+@router.get("/my-sso/logout")
+async def my_sso_logout(request: Request) -> HTMLResponse:
+    """Offer to end the IdP session as well (target of ``PROXY_LOGOUT_URL``).
+
+    The dashboard has already revoked its session key before it lands here.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        A page offering "Done" (LiteLLM only) or an IdP logout. The
+        auto-redirect is switched off for this browser session, so the
+        dashboard does not sign straight back in via SSO.
+    """
+    from litellm.proxy.utils import get_custom_url
+
+    base = str(request.base_url)
+    idp = html.escape(str(cfg.oidc().get("display_name", "single sign-on")))
+    page = _LOGOUT_PAGE.format(
+        idp=idp,
+        local=html.escape(get_custom_url(request_base_url=base, route="ui/login/")),
+        idp_logout=html.escape(get_custom_url(request_base_url=base, route="my-sso/logout/idp")),
+    )
+    response = HTMLResponse(page)
+    response.delete_cookie("token")
+    response.set_cookie(key=PASSWORD_LOGIN_COOKIE, value="1", secure=_secure_cookies(), httponly=True, samesite="lax")
+    return response
+
+
+@router.get("/my-sso/logout/idp")
+async def my_sso_logout_idp(request: Request) -> RedirectResponse:
+    """End the IdP session too (RP-initiated logout), then return to the dashboard.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        A redirect to the IdP's ``end_session_endpoint`` (straight back to the
+        dashboard if the IdP has none). The auto-redirect cookie is cleared,
+        so the dashboard then sends the user to the IdP login.
+    """
+    from litellm.proxy.utils import get_custom_url
+
+    dashboard = get_custom_url(request_base_url=str(request.base_url), route="ui/")
+    await _discovery()
+    target = dashboard
+    if _discovery_cache.end_session_endpoint:
+        client_id = str(cfg.oidc().get("client_id") or cfg.secret("OIDC_CLIENT_ID", required=True))
+        query = urlencode({"client_id": client_id, "post_logout_redirect_uri": dashboard})
+        target = f"{_discovery_cache.end_session_endpoint}?{query}"
+    response = RedirectResponse(url=target, status_code=303)
+    response.delete_cookie(PASSWORD_LOGIN_COOKIE)
+    return response
 
 
 def install_ui_discovery_override(app: FastAPI) -> None:
