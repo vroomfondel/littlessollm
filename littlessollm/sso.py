@@ -12,11 +12,12 @@ Do not set any of ``MICROSOFT_CLIENT_ID`` / ``GOOGLE_CLIENT_ID`` /
 """
 
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
+from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
 from fastapi_sso.sso.generic import create_provider
 
 from . import config as cfg
@@ -59,6 +60,27 @@ async def _discovery() -> DiscoveryDocument:
     return _discovery_cache.document
 
 
+def _openid_from_userinfo(userinfo: dict[str, Any], _session: httpx.AsyncClient | None = None) -> OpenID:
+    """Map an OIDC userinfo response to fastapi_sso's OpenID.
+
+    Args:
+        userinfo: The JSON body of the IdP's userinfo endpoint.
+        _session: Unused; part of fastapi_sso's convertor signature.
+
+    Returns:
+        The user's identity (``sub``, email, names, picture).
+    """
+    return OpenID(
+        id=userinfo.get("sub"),
+        email=userinfo.get("email"),
+        first_name=userinfo.get("given_name"),
+        last_name=userinfo.get("family_name"),
+        display_name=userinfo.get("name") or userinfo.get("preferred_username"),
+        picture=userinfo.get("picture"),
+        provider="littlessollm-oidc",
+    )
+
+
 async def _provider() -> SSOBase:
     """Build a generic OIDC provider instance for the configured IdP.
 
@@ -68,7 +90,9 @@ async def _provider() -> SSOBase:
     o = cfg.oidc()
     d = await _discovery()
     redirect_uri = o["redirect_uri"]
-    provider_class = create_provider(name="littlessollm-oidc", discovery_document=d)
+    provider_class = create_provider(
+        name="littlessollm-oidc", discovery_document=d, response_convertor=_openid_from_userinfo
+    )
     # client_id is not secret: prefer the ConfigMap (oidc.client_id), fall
     # back to a file/env secret. str(...): both branches are guaranteed
     # non-None here (cfg.secret(..., required=True) raises otherwise).
