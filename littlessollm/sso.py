@@ -11,12 +11,14 @@ Do not set any of ``MICROSOFT_CLIENT_ID`` / ``GOOGLE_CLIENT_ID`` /
 (enterprise-gated) 5-user SSO instead of this module.
 """
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from fastapi.routing import APIRoute
 from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
 from fastapi_sso.sso.generic import create_provider
 
@@ -149,6 +151,46 @@ async def _fetch_groups(access_token: str | None) -> list[str]:
     return []
 
 
+def _encode_session_jwt(claims: dict[str, Any], master_key: str) -> str:
+    """Sign the UI session token the way LiteLLM's own logins do.
+
+    Args:
+        claims: The ``ReturnedUITokenObject`` fields.
+        master_key: LiteLLM's master key (HS256 secret).
+
+    Returns:
+        The signed JWT, with a bounded ``exp``.
+    """
+    import jwt
+
+    try:
+        from litellm.proxy.auth.login_utils import encode_ui_session_jwt
+    except ImportError:
+        from litellm.constants import LITELLM_UI_SESSION_DURATION
+        from litellm.litellm_core_utils.duration_parser import duration_in_seconds
+
+        exp = int(time.time()) + duration_in_seconds(LITELLM_UI_SESSION_DURATION)
+        return jwt.encode({"password_reset_required": False, **claims, "exp": exp}, master_key, algorithm="HS256")
+    return str(encode_ui_session_jwt({"password_reset_required": False, **claims}, master_key))
+
+
+def _set_session_cookie(response: RedirectResponse, jwt_token: str) -> None:
+    """Set the ``token`` cookie the dashboard reads.
+
+    Args:
+        response: The redirect to the dashboard.
+        jwt_token: The signed UI session token.
+    """
+    # Not HttpOnly: the dashboard reads the cookie via document.cookie.
+    response.set_cookie(
+        key="token",
+        value=jwt_token,
+        secure=not cfg.oidc()["redirect_uri"].startswith("http://"),
+        httponly=False,
+        samesite="lax",
+    )
+
+
 @router.get("/my-sso/login")
 async def my_sso_login() -> RedirectResponse:
     """Start the OIDC login flow by redirecting to the IdP.
@@ -202,7 +244,6 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
 
     # ---- Core LiteLLM imports (its globals only exist once litellm has
     # started, so these must stay deferred rather than module-level) ----
-    import jwt
     import litellm
     from litellm.constants import LITELLM_UI_SESSION_DURATION
     from litellm.proxy._types import LitellmUserRoles
@@ -255,15 +296,35 @@ async def my_sso_callback(request: Request) -> RedirectResponse:
         disabled_non_admin_personal_key_creation=get_disabled_non_admin_personal_key_creation(),
         server_root_path=get_server_root_path(),
     )
-    jwt_token = jwt.encode(dict(token_obj), master_key or "", algorithm="HS256")
+    jwt_token = _encode_session_jwt(dict(token_obj), master_key or "")
 
     dashboard = get_custom_url(request_base_url=str(request.base_url), route="ui/") + "?login=success"
     redirect = RedirectResponse(url=dashboard, status_code=303)
-    redirect.set_cookie(
-        key="token",
-        value=jwt_token,
-        secure=not cfg.oidc()["redirect_uri"].startswith("http://"),
-        httponly=True,
-        samesite="lax",
-    )
+    _set_session_cookie(redirect, jwt_token)
     return redirect
+
+
+UI_DISCOVERY_PATHS = ("/.well-known/litellm-ui-config", "/litellm/.well-known/litellm-ui-config")
+
+
+async def ui_config_with_sso() -> Any:
+    """LiteLLM's UI discovery document, with ``sso_configured`` set.
+
+    Returns:
+        LiteLLM's own response with ``sso_configured=True``, so the dashboard
+        enables its "Login with SSO" button.
+    """
+    from litellm.proxy.discovery_endpoints.ui_discovery_endpoints import get_ui_config
+
+    return (await get_ui_config()).model_copy(update={"sso_configured": True})
+
+
+def install_ui_discovery_override(app: FastAPI) -> None:
+    """Serve :func:`ui_config_with_sso` in front of LiteLLM's discovery route.
+
+    Args:
+        app: LiteLLM's FastAPI app.
+    """
+    # Starlette dispatches to the first matching route, so these must precede LiteLLM's.
+    for path in UI_DISCOVERY_PATHS:
+        app.router.routes.insert(0, APIRoute(path, ui_config_with_sso, methods=["GET"]))

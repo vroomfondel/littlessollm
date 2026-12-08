@@ -29,10 +29,12 @@ cfg.export_litellm_config_path()
 from litellm.proxy.proxy_server import app  # noqa: E402  # the real LiteLLM FastAPI app
 
 from .auth import IdpJwtToVirtualKey  # noqa: E402  # API auth   (/v1/*)
+from .sso import install_ui_discovery_override  # noqa: E402
 from .sso import router as oidc_router  # noqa: E402  # UI login (/my-sso/*)
 
 # 1) Register the UI-SSO routes on top of LiteLLM's existing routes.
 app.include_router(oidc_router)
+install_ui_discovery_override(app)
 
 # 2) Register the API-auth middleware BEFORE LiteLLM's own auth.
 #    add_middleware() wraps the app one layer further out each time it's
