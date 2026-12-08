@@ -21,6 +21,7 @@ oidc:
   sub_claim: sub
   redirect_uri: https://llm.example.com/my-sso/callback
   client_id: litellm-ui               # not secret; env/file fallback: OIDC_CLIENT_ID
+  display_name: Keycloak              # IdP name on the /my-sso/logout page
   allowed_email_domain: example.com   # optional; leave empty to disable
 
 # --- Admin UI login: group -> LiteLLM role (first match wins) ---

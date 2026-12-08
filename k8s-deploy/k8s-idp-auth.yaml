@@ -22,6 +22,7 @@ data:
       sub_claim: sub
       redirect_uri: https://llm.example.com/my-sso/callback
       client_id: litellm-ui
+      display_name: Keycloak
       allowed_email_domain: example.com
     ui_sso:
       role_map:

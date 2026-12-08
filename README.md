@@ -279,10 +279,12 @@ Example: [`k8s-deploy/k8s-upstream-initcontainer.yaml`](k8s-deploy/k8s-upstream-
 1. **Init container `install-littlessollm`** (official image): the image
    ships no `pip`, so `python3 -m ensurepip` first (offline, only inside the
    init container), then
-   `pip install --no-deps --target /opt/lsso 'littlessollm>=X' loguru` into
-   an `emptyDir`. `--no-deps` is enough: `fastapi-sso`, `PyJWT`, `PyYAML`,
-   `starlette`, `cryptography` and `tabulate` are already part of the
-   official image; `loguru` is not, so it is named explicitly.
+   `pip install --no-deps --target /opt/lsso 'littlessollm>=X'` into an
+   `emptyDir` (`install.sh` in the example). It then installs only the
+   requirements the image lacks (currently `loguru`), again `--no-deps`:
+   `fastapi-sso`, `PyJWT`, `PyYAML`, `starlette`, `cryptography` and
+   `tabulate` come from the official image and are never shadowed;
+   requirements whose markers don't apply are skipped.
    A failed install (PyPI unreachable) does not fail the pod.
 2. **Init container `migrate`**: `litellm --config /app/config.yaml
    --skip_server_startup` runs the Prisma migrations, which the uvicorn

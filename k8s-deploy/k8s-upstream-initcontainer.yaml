@@ -3,11 +3,12 @@
 # littlessollm is pip-installed from PyPI into an emptyDir on every pod start.
 #
 # Flow inside the pod:
-#   1. initContainer install-littlessollm: ensurepip (the upstream image ships
-#      no pip) + `pip install --no-deps --target /opt/lsso littlessollm>=... loguru`.
-#      --no-deps, because fastapi-sso, PyJWT, PyYAML, starlette and tabulate are in
-#      the image; loguru is not, so it is named explicitly (it has no deps itself).
-#      If that fails (PyPI unreachable), the initContainer still exits with 0.
+#   1. initContainer install-littlessollm (install.sh): ensurepip (the upstream
+#      image ships no pip), `pip install --no-deps --target /opt/lsso $LSSO_PACKAGE`,
+#      then only the requirements the image lacks (e.g. loguru), also --no-deps.
+#      Packages already in the image (fastapi, fastapi-sso, PyJWT, ...) are never
+#      shadowed; requirements whose markers don't apply (Windows, old Python) are
+#      skipped. If anything fails (PyPI unreachable), it still exits with 0.
 #   2. initContainer migrate: `litellm --skip_server_startup` runs the Prisma
 #      migrations; the uvicorn start doesn't.
 #   3. Container litellm: start.sh starts `uvicorn littlessollm.asgi:app`,
@@ -17,6 +18,13 @@
 # The ConfigMap litellm-idp-mapping (and its content) is the same as in
 # k8s-idp-auth.yaml. The upstream image has no `littlessollm-entrypoint`, so
 # the secrets come in as env from a Secret here (envFrom).
+#
+# Login/logout (see README, "Login flow (UI)"):
+#   - litellm-config: `general_settings.auto_redirect_ui_login_to_sso: true`
+#     sends /ui straight to the IdP; `admin` + master key via /my-sso/password-login.
+#   - PROXY_LOGOUT_URL=<proxy>/my-sso/logout: page "LiteLLM only" / "also the IdP".
+#   - IdP client: allow <proxy>/my-sso/callback as redirect URI and <proxy>/ui/
+#     as post-logout redirect URI (Keycloak: "Valid post logout redirect URIs").
 
 apiVersion: v1
 kind: ConfigMap
@@ -32,6 +40,30 @@ data:
     fi
     echo "WARN: littlessollm not importable, starting plain litellm without IdP login" >&2
     exec litellm --config /app/config.yaml --port 4000 --num_workers 1
+  install.sh: |
+    #!/bin/sh
+    # Installs $LSSO_PACKAGE into $LSSO_TARGET without shadowing packages already in the image.
+    # Never fails the pod; start.sh then falls back to plain litellm.
+    python3 -m ensurepip --upgrade >/dev/null &&
+    python3 -m pip install --quiet --disable-pip-version-check --no-deps --target "$LSSO_TARGET" "$LSSO_PACKAGE" &&
+    python3 - <<'EOF' || echo "WARN: pip install $LSSO_PACKAGE failed"
+    import importlib.metadata as md, os, re, subprocess
+    from pip._vendor.packaging.requirements import Requirement
+
+    target = os.environ["LSSO_TARGET"]
+    norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+    image = {norm(d.metadata["Name"]) for d in md.distributions()}
+    for _ in range(5):
+        lsso = list(md.distributions(path=[target]))
+        have = image | {norm(d.metadata["Name"]) for d in lsso}
+        reqs = [Requirement(r) for d in lsso for r in (d.requires or [])]
+        missing = sorted({str(r) for r in reqs if (r.marker is None or r.marker.evaluate({"extra": ""})) and norm(r.name) not in have})
+        if not missing:
+            break
+        print("littlessollm: installing missing requirements", missing)
+        subprocess.run(["python3", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-deps", "--target", target, *missing], check=True)
+    EOF
+    exit 0
 ---
 apiVersion: v1
 kind: Secret
@@ -61,15 +93,13 @@ spec:
       initContainers:
         - name: install-littlessollm
           image: ghcr.io/berriai/litellm-database:main-stable
-          command:
-            - /bin/sh
-            - -c
-            - >-
-              { python3 -m ensurepip --upgrade >/dev/null
-              && python3 -m pip install --quiet --disable-pip-version-check --no-deps --target /opt/lsso 'littlessollm>=0.0.4' loguru; }
-              || echo "WARN: pip install littlessollm failed"
+          command: ["/bin/sh", "/opt/start/install.sh"]
+          env:
+            - {name: LSSO_PACKAGE, value: "littlessollm>=0.0.8"}
+            - {name: LSSO_TARGET, value: /opt/lsso}
           volumeMounts:
             - {name: lsso, mountPath: /opt/lsso}
+            - {name: start, mountPath: /opt/start, readOnly: true}
         - name: migrate
           image: ghcr.io/berriai/litellm-database:main-stable
           command: ["litellm", "--config", "/app/config.yaml", "--skip_server_startup"]
@@ -87,6 +117,9 @@ spec:
             # LiteLLM's startup builds the router from CONFIG_FILE_PATH only.
             - {name: CONFIG_FILE_PATH, value: /app/config.yaml}
             - {name: IDP_MAPPING_CONFIG, value: /etc/litellm/idp-mapping.yaml}
+            # Public URL: redirects (login form, dashboard) otherwise use the pod's http:// base URL.
+            - {name: PROXY_BASE_URL, value: "https://llm.example.com"}
+            - {name: PROXY_LOGOUT_URL, value: "https://llm.example.com/my-sso/logout"}
           readinessProbe:
             httpGet: {path: /health/readiness, port: http}
           livenessProbe:
