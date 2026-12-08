@@ -7,12 +7,15 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 readonly INCLUDE_SH="include.sh"
 readonly PODMAN_VM_INIT_DISK_SIZE=100
-readonly GHCR_REGISTRY="${GHCR_REGISTRY:-ghcr.io}"
+GHCR_REGISTRY="${GHCR_REGISTRY:-ghcr.io}"  # made readonly after sourcing include.sh (which assigns it)
 # DOCKER_IMAGE / DOCKER_IMAGE_LATEST are set inside setup_environment() after
 # include.sh is sourced, because they depend on GHCR_OWNER and IMAGE_NAME
 # which are defined in include.sh / include.local.sh.
 DOCKER_IMAGE=""
 DOCKER_IMAGE_LATEST=""
+DOCKER_IMAGE_VERSION=""
+IMAGE_VERSION=""
+NOPUSH=0
 
 readonly PLATFORMS=("linux/amd64" "linux/arm64")
 readonly DOCKERFILE=../Dockerfile
@@ -33,11 +36,20 @@ REMOTE_ARM64_SSH_IDENTITY="${REMOTE_ARM64_SSH_IDENTITY:-}"
 readonly BUILDER_NAME=mbuilder
 readonly ENABLE_PARALLEL_BUILDS=1
 
-# Finalized (LITELLM_VERSION --build-arg appended, then locked readonly)
-# inside setup_environment(), once LITELLM_VERSION is resolved.
+# Image version: pyproject.toml declares it dynamic (hatch reads __version__ from the package), so read the source of truth
+IMAGE_VERSION="$(sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' "${SCRIPT_DIR}/../littlessollm/__init__.py" | head -n1)"
+[[ -n "${IMAGE_VERSION}" ]] || { echo "ERROR: could not read __version__ from littlessollm/__init__.py" >&2; exit 1; }
+readonly IMAGE_VERSION
+
+# Finalized (LITELLM_VERSION + BUILDTIME --build-args appended, then locked
+# readonly) inside setup_environment(), once LITELLM_VERSION is resolved.
 BUILD_BASE_ARGS=(
   "-f" "${DOCKERFILE}"
   )
+
+# Podman-only: make sure the Dockerfile-specific ignore file is also used for remote builds.
+# Docker buildx picks up <Dockerfile>.dockerignore automatically and has no --ignorefile flag.
+readonly PODMAN_EXTRA_ARGS=("--ignorefile" "${DOCKERFILE}.dockerignore")
 
 # podman machine ssh df -h
 # podman --connection podman-machine-default system prune -a
@@ -45,7 +57,7 @@ BUILD_BASE_ARGS=(
 # podman machine inspect podman-machine-default | grep -i disk
 
 
-readonly BUILD_SCRIPT_VERSION="GHCR_2026-06-05_11:11:11"
+readonly BUILD_SCRIPT_VERSION="GHCR_2026-10-23_10:24:37"
 
 # Runtime state
 PODMAN_VM_STARTED=0
@@ -152,9 +164,12 @@ setup_environment() {
   fi
   DOCKER_IMAGE_LATEST="${DOCKER_IMAGE%:*}:latest"
   readonly DOCKER_IMAGE
+  DOCKER_IMAGE_VERSION="${DOCKER_IMAGE%:*}:${IMAGE_VERSION}"
   readonly DOCKER_IMAGE_LATEST
+  readonly DOCKER_IMAGE_VERSION
 
-  # Lock REMOTE_ARM64_CONNECTION after include.sh (and include.local.sh) had a chance to set it
+  # Lock these after include.sh (and include.local.sh) had a chance to set them
+  readonly GHCR_REGISTRY
   readonly REMOTE_ARM64_CONNECTION
 
   if is_podman; then
@@ -254,6 +269,10 @@ copy_image_from_remote() {
   # progress, silent failures); a streamed save->load only needs the podman
   # socket connection we already validated.
   #
+  # `--format oci-archive`: save defaults to docker-archive, which rewrites the
+  # remote's OCI image as a Docker v2s2 manifest; the pushed index would then mix
+  # OCI (amd64) and v2s2 (arm64) entries.
+  #
   # Drop any stale local copy first so the pipeline doesn't keep dangling
   # layers around. `podman load` normalizes a short-name RepoTag to
   # localhost/..., so clean all three possible forms.
@@ -312,7 +331,20 @@ build_with_docker() {
     build_args+=("-t" "${DOCKER_IMAGE_LATEST}")
   fi
 
+  build_args+=("-t" "${DOCKER_IMAGE_VERSION}")
   build_args+=("-t" "${DOCKER_IMAGE}")
+
+  if (( NOPUSH == 1 )); then
+    # buildx cannot keep a multi-arch result in the local image store; build everything (cache only) without --push
+    log "nopush: building both platforms without pushing"
+    docker buildx build \
+      "${build_args[@]}" \
+      --platform "${platforms_csv}" \
+      "${DOCKER_BUILD_CONTEXT}"
+    log "nopush: would have pushed (re-run without nopush; the cached build is reused):"
+    echo "  docker buildx build ${build_args[*]} --platform ${platforms_csv} --push ${DOCKER_BUILD_CONTEXT}"
+    return
+  fi
 
   docker buildx build \
     "${build_args[@]}" \
@@ -329,6 +361,10 @@ build_with_podman() {
   podman manifest rm "${DOCKER_IMAGE}" 2>/dev/null || true
   echo podman image rm "${DOCKER_IMAGE}"
   podman image rm "${DOCKER_IMAGE}" 2>/dev/null || true
+
+  echo podman manifest rm "${DOCKER_IMAGE_VERSION}"
+  podman manifest rm "${DOCKER_IMAGE_VERSION}" 2>/dev/null || true
+  podman image rm "${DOCKER_IMAGE_VERSION}" 2>/dev/null || true
 
   if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
     echo podman manifest rm "${DOCKER_IMAGE_LATEST}"
@@ -351,8 +387,7 @@ build_with_podman() {
     ensure_remote_arm64_connection
   fi
 
-  # Add latest tag if not already latest
-  local -a build_args=("${BUILD_BASE_ARGS[@]}")
+  local -a build_args=("${BUILD_BASE_ARGS[@]}" "${PODMAN_EXTRA_ARGS[@]}")
 
   # Build for each platform (in parallel)
   for platform in "${PLATFORMS[@]}"; do
@@ -448,15 +483,16 @@ build_with_podman() {
 
   # Create manifest from all platform images.
   #
-  # No `--replace`: podman has never had that flag (5.7 offers `--amend`, which
-  # is different -- it MERGES into an existing list, so a stale entry from an
-  # earlier run would survive into the pushed index). The list is removed here
-  # instead, immediately before creating it. There is already an rm at the top
-  # of this function; this second one covers a run that failed after the builds,
-  # which leaves a list behind that the earlier rm never sees.
+  # `--replace` does not exist in podman (5.7 offers `--amend`, which is
+  # different -- it MERGES into an existing list, so a stale entry from an
+  # earlier run would survive into the pushed index). Removing the list right
+  # before creating it achieves what --replace was meant to: a create that
+  # does not fail on an already-existing manifest. There is already an rm at
+  # the top of this function; this second one covers a run that failed after
+  # the builds, which leaves a list behind that the earlier rm never sees.
   #
   # Only reachable when `docker` IS podman (see is_podman) -- on a host with
-  # real Docker the buildx path runs instead, which is why this went unnoticed.
+  # real Docker the buildx path runs instead.
   log "Creating manifest: ${DOCKER_IMAGE}"
   podman manifest rm "${DOCKER_IMAGE}" 2>/dev/null || true
   echo podman manifest create "${DOCKER_IMAGE}" "${platform_tags[@]}"
@@ -467,16 +503,30 @@ build_with_podman() {
     podman tag "${DOCKER_IMAGE}" "${DOCKER_IMAGE_LATEST}"
   fi
 
+  log "Tagging as version: ${DOCKER_IMAGE_VERSION}"
+  podman tag "${DOCKER_IMAGE}" "${DOCKER_IMAGE_VERSION}"
+
   # Push
   local push_start=$SECONDS
-  # log "To push, run:"
-  # echo "  podman manifest push ${DOCKER_IMAGE} docker://${DOCKER_IMAGE}"
-  echo podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE}"
-  podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE}"
+  if (( NOPUSH == 1 )); then
+    log "nopush: skipping push; would have run:"
+    echo "  podman manifest push ${DOCKER_IMAGE} docker://${DOCKER_IMAGE}"
+    echo "  podman manifest push ${DOCKER_IMAGE} docker://${DOCKER_IMAGE_VERSION}"
+    if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
+      echo "  podman manifest push ${DOCKER_IMAGE} docker://${DOCKER_IMAGE_LATEST}"
+    fi
+  else
+    # log "To push, run:"
+    # echo "  podman manifest push ${DOCKER_IMAGE} docker://${DOCKER_IMAGE}"
+    echo podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE}"
+    podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE}"
 
-  if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
-    log "Pushing as latest: ${DOCKER_IMAGE_LATEST}"
-    podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE_LATEST}"
+    if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
+      log "Pushing as latest: ${DOCKER_IMAGE_LATEST}"
+      podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE_LATEST}"
+    fi
+    log "Pushing as version: ${DOCKER_IMAGE_VERSION}"
+    podman manifest push "${DOCKER_IMAGE}" "docker://${DOCKER_IMAGE_VERSION}"
   fi
   local push_duration=$(( SECONDS - push_start ))
 
@@ -507,11 +557,15 @@ build_local_only() {
   local native_platform="linux/${native_arch}"
 
   local -a build_args=("${BUILD_BASE_ARGS[@]}")
+  if (( DOCKER_IS_PODMAN == 1 )); then
+    build_args+=("${PODMAN_EXTRA_ARGS[@]}")
+  fi
   build_args+=("--platform" "${native_platform}")
   if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
     build_args+=("-t" "${DOCKER_IMAGE_LATEST}")
   fi
 
+  build_args+=("-t" "${DOCKER_IMAGE_VERSION}")
   build_args+=("-t" "${DOCKER_IMAGE}")
 
   echo docker build \
@@ -545,6 +599,15 @@ main() {
     onlylocal)
       ensure_docker_login
       build_local_only
+      ;;
+    nopush)
+      NOPUSH=1
+      ensure_docker_login
+      if (( DOCKER_IS_PODMAN == 1 )); then
+        build_with_podman
+      else
+        build_with_docker
+      fi
       ;;
     *)
       ensure_docker_login
