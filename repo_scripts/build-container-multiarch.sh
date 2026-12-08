@@ -21,31 +21,62 @@ readonly PLATFORMS=("linux/amd64" "linux/arm64")
 readonly DOCKERFILE=../Dockerfile
 readonly DOCKER_BUILD_CONTEXT=$(dirname "$(realpath --relative-to="${SCRIPT_DIR}" "${SCRIPT_DIR}/${DOCKERFILE}")")
 
-# LITELLM_VERSION: resolved in setup_environment() -- an explicit env pin
-# wins untouched; otherwise we curl ghcr.io live for the newest "-stable" tag.
-# We deliberately never read the Dockerfile's own `ARG LITELLM_VERSION=...`
-# default back into this script (that would make the Dockerfile dictate the
-# script instead of the other way round) -- if live discovery fails (e.g.
-# offline), we simply omit --build-arg and let the Dockerfile's own default
-# apply on its own.
+# LITELLM_VERSION: an explicit env pin (reproducible/pinned builds) wins
+# untouched; otherwise the newest vX.Y.Z release tag is looked up live on
+# ghcr.io via discover_litellm_version.sh (shared with
+# .github/workflows/buildmultiarchandpush.yml, so local builds and CI can never
+# drift onto different litellm versions). We deliberately never read the
+# Dockerfile's own `ARG LITELLM_VERSION=...` default back into this script --
+# if live discovery fails (e.g. offline), we omit --build-arg and let the
+# Dockerfile's own default apply.
 LITELLM_VERSION="${LITELLM_VERSION:-}"
+if [[ -n "${LITELLM_VERSION}" ]]; then
+  echo "==> LITELLM_VERSION pinned via env: ${LITELLM_VERSION}"
+else
+  echo "==> Discovering newest litellm-database release on ghcr.io..."
+  LITELLM_VERSION="$("${SCRIPT_DIR}/discover_litellm_version.sh" || true)"
+  if [[ -n "${LITELLM_VERSION}" ]]; then
+    echo "==> Discovered LITELLM_VERSION=${LITELLM_VERSION}"
+  else
+    echo "==> WARN: live discovery failed (offline?) -- Dockerfile's own ARG default will apply"
+  fi
+fi
+readonly LITELLM_VERSION
+
+# Tag of our own image: named after the litellm version it bundles, so it's
+# visible without pulling/inspecting. No python/debian axis here (unlike a
+# from-scratch python-base image): the Dockerfile is FROM
+# ghcr.io/berriai/litellm-database, which fixes that for us. Plain :latest if
+# the version is unknown (discovery failed AND no env pin).
+if [[ -n "${LITELLM_VERSION}" ]]; then
+  IMAGE_TAG="litellm-${LITELLM_VERSION#main-}"
+else
+  IMAGE_TAG="latest"
+fi
+readonly IMAGE_TAG
+
 REMOTE_ARM64_CONNECTION="${REMOTE_ARM64_CONNECTION:-}"  # e.g. "user@rock5b"; made readonly after sourcing include.sh
 # Podman's Go SSH client cannot use the SSH agent or encrypted keys.
 # Use a dedicated unencrypted key (generate with: ssh-keygen -t ed25519 -f ~/.ssh/id_podman -N "")
 REMOTE_ARM64_SSH_IDENTITY="${REMOTE_ARM64_SSH_IDENTITY:-}"
 readonly BUILDER_NAME=mbuilder
 readonly ENABLE_PARALLEL_BUILDS=1
+# One timestamp for the whole run, so amd64 and arm64 images carry the identical BUILDTIME
+readonly BUILDTIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Image version: pyproject.toml declares it dynamic (hatch reads __version__ from the package), so read the source of truth
 IMAGE_VERSION="$(sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' "${SCRIPT_DIR}/../littlessollm/__init__.py" | head -n1)"
 [[ -n "${IMAGE_VERSION}" ]] || { echo "ERROR: could not read __version__ from littlessollm/__init__.py" >&2; exit 1; }
 readonly IMAGE_VERSION
 
-# Finalized (LITELLM_VERSION + BUILDTIME --build-args appended, then locked
-# readonly) inside setup_environment(), once LITELLM_VERSION is resolved.
 BUILD_BASE_ARGS=(
   "-f" "${DOCKERFILE}"
+  "--build-arg" "BUILDTIME=${BUILDTIME}"
   )
+if [[ -n "${LITELLM_VERSION}" ]]; then
+  BUILD_BASE_ARGS+=("--build-arg" "LITELLM_VERSION=${LITELLM_VERSION}")
+fi
+readonly BUILD_BASE_ARGS
 
 # Podman-only: make sure the Dockerfile-specific ignore file is also used for remote builds.
 # Docker buildx picks up <Dockerfile>.dockerignore automatically and has no --ignorefile flag.
@@ -91,18 +122,6 @@ is_podman() {
   docker --version 2>&1 | grep -i podman >/dev/null
 }
 
-# Live-discover the current litellm-database "-stable" tag from ghcr.io.
-# Prints the tag name on stdout, or nothing (+ non-zero exit) if the registry
-# is unreachable or no "-stable" tag is found -- callers must treat that as
-# "fall back to the Dockerfile's own default", not as a hard error.
-#
-# Delegates to discover_litellm_version.sh (own file, own rationale comment)
-# so this exact logic is shared with .github/workflows/buildmultiarchandpush.yml
-# -- local builds and CI can never drift onto different litellm versions.
-discover_litellm_version() {
-  "${SCRIPT_DIR}/discover_litellm_version.sh"
-}
-
 #=============================================================================
 # SETUP FUNCTIONS
 #=============================================================================
@@ -124,44 +143,8 @@ setup_environment() {
   export DOCKER_CONFIG
   export REGISTRY_AUTH_FILE="${DOCKER_CONFIG}/config.json"
 
-  # Resolve LITELLM_VERSION: an explicit env pin (reproducible/pinned builds)
-  # always wins untouched. Otherwise discover the current "-stable" tag live.
-  if [[ -n "${LITELLM_VERSION}" ]]; then
-    log "LITELLM_VERSION pinned via env: ${LITELLM_VERSION}"
-  else
-    log "Discovering current litellm-database -stable tag from ghcr.io..."
-    LITELLM_VERSION="$(discover_litellm_version || true)"
-    if [[ -n "${LITELLM_VERSION}" ]]; then
-      log "Discovered LITELLM_VERSION=${LITELLM_VERSION}"
-    else
-      log "WARN: live discovery failed (offline?) -- Dockerfile's own ARG default will apply"
-    fi
-  fi
-  readonly LITELLM_VERSION
-
-  if [[ -n "${LITELLM_VERSION}" ]]; then
-    BUILD_BASE_ARGS+=("--build-arg" "LITELLM_VERSION=${LITELLM_VERSION}")
-  fi
-
-  # One timestamp for the whole run, computed here (not per platform build),
-  # so amd64 and arm64 images of the same run carry the identical BUILDTIME.
-  BUILDTIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  readonly BUILDTIME
-  log "BUILDTIME=${BUILDTIME}"
-  BUILD_BASE_ARGS+=("--build-arg" "BUILDTIME=${BUILDTIME}")
-  readonly BUILD_BASE_ARGS
-
-  # Set image references now that GHCR_OWNER and IMAGE_NAME are available from include.sh.
-  # No python/debian version axis here (unlike a from-scratch python-base image):
-  # the Dockerfile is FROM ghcr.io/berriai/litellm-database, which fixes that for us.
-  # Tag our own image after the litellm version it bundles, so it's visible
-  # without pulling/inspecting; falls back to plain :latest if discovery
-  # failed AND no env pin was given (Dockerfile default -> version unknown here).
-  if [[ -n "${LITELLM_VERSION}" ]]; then
-    DOCKER_IMAGE="${GHCR_REGISTRY}/${GHCR_OWNER}/${IMAGE_NAME}:litellm-${LITELLM_VERSION#main-}"
-  else
-    DOCKER_IMAGE="${GHCR_REGISTRY}/${GHCR_OWNER}/${IMAGE_NAME}:latest"
-  fi
+  # Set image references now that GHCR_OWNER and IMAGE_NAME are available from include.sh
+  DOCKER_IMAGE="${GHCR_REGISTRY}/${GHCR_OWNER}/${IMAGE_NAME}:${IMAGE_TAG}"
   DOCKER_IMAGE_LATEST="${DOCKER_IMAGE%:*}:latest"
   readonly DOCKER_IMAGE
   DOCKER_IMAGE_VERSION="${DOCKER_IMAGE%:*}:${IMAGE_VERSION}"
