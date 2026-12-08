@@ -75,7 +75,10 @@ Issues = "https://github.com/vroomfondel/littlessollm/issues"
 [tool.hatch.version]
 path = "littlessollm/__init__.py"
 
-[tool.hatch.build.targets.wheel]
+# File selection for ALL build targets, not just the wheel. A `packages` key under
+# [tool.hatch.build.targets.wheel] scopes the wheel alone and leaves the sdist on
+# hatchling's default, which ships the whole project root minus .gitignore.
+[tool.hatch.build]
 packages = ["littlessollm"]
 
 [tool.ruff]

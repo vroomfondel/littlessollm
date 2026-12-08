@@ -1,4 +1,4 @@
-.PHONY: tests help install lint format tcheck commit-checks prepare gitleaks pypibuild pypipush container container-local
+.PHONY: tests help install lint format tcheck commit-checks prepare gitleaks distcheck pypibuild pypipush container container-local
 SHELL := /usr/bin/bash
 .ONESHELL:
 
@@ -76,10 +76,18 @@ dist/littlessollm-$(VERSION).tar.gz dist/littlessollm-$(VERSION)-py3-none-any.wh
 	hatch build --clean
 	@touch dist/.touchfile
 
-pypibuild: dist/littlessollm-$(VERSION).tar.gz dist/littlessollm-$(VERSION)-py3-none-any.whl
+# Refuses to let a build artifact leave the machine if it carries a git-crypt
+# protected path (those are PLAINTEXT in the working tree) or any file outside
+# the allowlist that pyproject.toml declares. Gates `pypibuild` and `pypipush`.
+distcheck: dist/littlessollm-$(VERSION).tar.gz dist/littlessollm-$(VERSION)-py3-none-any.whl
+	@$(venv_activated)
+	python repo_scripts/check_dist_secrets.py
+
+pypibuild: distcheck
 
 dist/.touchfile_push: dist/littlessollm-$(VERSION).tar.gz dist/littlessollm-$(VERSION)-py3-none-any.whl
 	@$(venv_activated)
+	$(MAKE) distcheck
 	hatch publish -r main
 	@touch dist/.touchfile_push
 
