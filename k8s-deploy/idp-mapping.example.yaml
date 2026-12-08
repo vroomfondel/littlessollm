@@ -1,50 +1,50 @@
-# idp-mapping.example.yaml — nicht-geheimes IdP-Mapping (Kubernetes ConfigMap).
-# Secrets (OIDC_CLIENT_SECRET, REDIS_URL, LITELLM_MASTER_KEY, ...) NICHT
-# hierher, sondern ins Secret (siehe k8s-idp-auth.yaml). Aenderungen an dieser
-# Datei werden dank mtime-Reload ohne Pod-Restart uebernommen (nach
-# kubelet-Sync des ConfigMap-Volumes).
+# idp-mapping.example.yaml — non-secret IdP mapping (Kubernetes ConfigMap).
+# Secrets (OIDC_CLIENT_SECRET, REDIS_URL, LITELLM_MASTER_KEY, ...) do NOT go
+# here but into the Secret (see k8s-idp-auth.yaml). Changes to this file are
+# picked up without a pod restart thanks to the mtime reload (after the
+# kubelet has synced the ConfigMap volume).
 #
-# Kopiere diese Datei nach idp-mapping.yaml (oder direkt in eine ConfigMap,
-# siehe k8s-idp-auth.yaml) und ersetze die Beispielwerte durch deine echten
-# IdP-Endpunkte und dein Team/Rollen-Mapping.
+# Copy this file to idp-mapping.yaml (or straight into a ConfigMap, see
+# k8s-idp-auth.yaml) and replace the example values with your real IdP
+# endpoints and your team/role mapping.
 
 oidc:
   discovery_url: https://idp.example.com/realms/acme/.well-known/openid-configuration
-  # Fuer API-Auth: explizit, damit die Middleware nicht bei jedem Start Discovery
-  # fetchen muss. Werte stammen aus dem Discovery-Dokument.
+  # For API auth: explicit, so the middleware doesn't have to fetch discovery
+  # on every start. Values come from the discovery document.
   issuer: https://idp.example.com/realms/acme
   jwks_url: https://idp.example.com/realms/acme/protocol/openid-connect/certs
-  audience: littlessollm-api        # aud, das deine Clients im Token tragen
+  audience: littlessollm-api        # aud your clients carry in the token
   algorithms: [RS256]
   scope: [openid, email, profile, groups]
   group_claim: groups
   sub_claim: sub
   redirect_uri: https://llm.example.com/my-sso/callback
-  client_id: litellm-ui               # nicht geheim; Env-/Datei-Fallback: OIDC_CLIENT_ID
-  allowed_email_domain: example.com   # optional; leer lassen zum Deaktivieren
+  client_id: litellm-ui               # not secret; env/file fallback: OIDC_CLIENT_ID
+  allowed_email_domain: example.com   # optional; leave empty to disable
 
-# --- Admin-UI-Login: Gruppe -> LiteLLM-Rolle (erste Uebereinstimmung gewinnt) ---
+# --- Admin UI login: group -> LiteLLM role (first match wins) ---
 ui_sso:
   role_map:
     proxy_admin: [litellm-admins, platform-team]
     internal_user: [engineers, data-science]
   default_role: internal_user_viewer
 
-# --- API-Auth: Gruppe -> Team/Models/Rolle/Limits ---
+# --- API auth: group -> team/models/role/limits ---
 api_auth:
-  enabled: true                  # false = nur UI-Login, keine IdP-JWTs an der API
+  enabled: true                  # false = UI login only, no IdP JWTs on the API
   default_team_id: team-default
   default_role: internal_user
 
-  team_map:                      # Gruppe -> team_id
+  team_map:                      # group -> team_id
     team-eng: [engineers, backend]
     team-data: [data-science]
 
-  models_by_team:                # team_id -> erlaubte Modelle (leer = alle)
+  models_by_team:                # team_id -> allowed models (empty = all)
     team-eng: [gpt-4o, claude-3-5-sonnet]
     team-data: [gpt-4o-mini, claude-3-5-haiku]
 
-  limits_by_team:                # team_id -> Limits/Budget
+  limits_by_team:                # team_id -> limits/budget
     team-eng:
       tpm_limit: 200000
       rpm_limit: 2000

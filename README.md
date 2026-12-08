@@ -35,7 +35,7 @@ litellm's MIT core.
 | Part | Path | What it is |
 |---|---|---|
 | **Auth package** | `littlessollm/` | `config.py` (YAML loader + secrets), `sso.py` (UI login router), `auth.py` (API-auth middleware), `asgi.py` (no-fork wiring into the real LiteLLM app), `entrypoint.py` (secrets-from-file wrapper). |
-| **Deploy examples** | `k8s-deploy/` | `idp-mapping.example.yaml` (ConfigMap content), `k8s-idp-auth.yaml` (ConfigMap + Secret + Deployment). |
+| **Deploy examples** | `k8s-deploy/` | `idp-mapping.example.yaml` (ConfigMap content), `k8s-idp-auth.yaml` (ConfigMap + Secret + Deployment, own image), `k8s-upstream-initcontainer.yaml` (official image + pip install in an init container, no own image). |
 | **Container** | `Dockerfile` | Base = `ghcr.io/berriai/litellm-database`, `littlessollm` installed on top. |
 | **Container & CI toolkit** | `repo_scripts/` | Multi-arch (amd64+arm64) image build to ghcr.io + one-time GitHub bootstrap. |
 | **`blurimage.py`** | `repo_scripts/` | Standalone OCR redaction tool (unrelated to the auth add-on, carried along from the repo toolkit). |
@@ -239,6 +239,43 @@ See `repo_scripts/build-container-multiarch.sh` and the config layering in
 `repo_scripts/include.sh` → `include.local.sh` (secrets, gitignored).
 
 k8s example deployment: [`k8s-deploy/k8s-idp-auth.yaml`](k8s-deploy/k8s-idp-auth.yaml).
+
+## Variant: official image + init container (no own image)
+
+Instead of `ghcr.io/vroomfondel/littlessollm`, run the official
+`ghcr.io/berriai/litellm-database` and install `littlessollm` from PyPI at
+every pod start. No own image build, no version lag behind LiteLLM: the
+LiteLLM version is whatever the official tag points to (e.g. a floating
+`main-stable`, updated by Keel or similar).
+
+Example: [`k8s-deploy/k8s-upstream-initcontainer.yaml`](k8s-deploy/k8s-upstream-initcontainer.yaml).
+
+1. **Init container `install-littlessollm`** (official image): the image
+   ships no `pip`, so `python3 -m ensurepip` first (offline, only inside the
+   init container), then
+   `pip install --no-deps --target /opt/lsso 'littlessollm>=X'` into an
+   `emptyDir`. `--no-deps` is enough: `fastapi-sso`, `PyJWT`, `PyYAML`,
+   `starlette` and `cryptography` are already part of the official image.
+   A failed install (PyPI unreachable) does not fail the pod.
+2. **Init container `migrate`**: `litellm --config /app/config.yaml
+   --skip_server_startup` runs the Prisma migrations, which the uvicorn
+   start below skips.
+3. **Main container**: a small `start.sh` replaces the image's
+   `docker/prod_entrypoint.sh` (which only `exec`s `litellm`). If
+   `littlessollm` imports, it runs `uvicorn littlessollm.asgi:app` with
+   `PYTHONPATH=/opt/lsso`; otherwise it logs a warning and falls back to
+   plain `litellm --config ...`. The API keeps serving virtual keys, only
+   the IdP login is gone until the next restart with a working install.
+
+Set `CONFIG_FILE_PATH` (LiteLLM's own variable) so the router is built from
+the config. The official image has no `littlessollm-entrypoint`, so pass
+LiteLLM's own secrets as env (`envFrom` a Secret); `OIDC_CLIENT_SECRET`
+still works as `_FILE` or env through `littlessollm.config.secret()`.
+
+Trade-offs versus the own image: every pod start needs PyPI (pin with a
+version floor or `==`), and a new LiteLLM release reaches `littlessollm`
+untested — the fallback limits that to a lost IdP login (see "Version
+fragility").
 
 ## Disclaimer
 

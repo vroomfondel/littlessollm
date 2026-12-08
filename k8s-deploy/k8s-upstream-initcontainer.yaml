@@ -1,0 +1,106 @@
+# k8s-upstream-initcontainer.yaml
+# Variant without an own image: official ghcr.io/berriai/litellm-database;
+# littlessollm is pip-installed from PyPI into an emptyDir on every pod start.
+#
+# Flow inside the pod:
+#   1. initContainer install-littlessollm: ensurepip (the upstream image ships
+#      no pip) + `pip install --no-deps --target /opt/lsso littlessollm>=...`.
+#      --no-deps, because fastapi-sso, PyJWT, PyYAML and starlette are in the image.
+#      If that fails (PyPI unreachable), the initContainer still exits with 0.
+#   2. initContainer migrate: `litellm --skip_server_startup` runs the Prisma
+#      migrations; the uvicorn start doesn't.
+#   3. Container litellm: start.sh starts `uvicorn littlessollm.asgi:app`,
+#      or -- if littlessollm isn't importable -- plain `litellm --config ...`.
+#      The API then keeps running, just without the IdP login.
+#
+# The ConfigMap litellm-idp-mapping (and its content) is the same as in
+# k8s-idp-auth.yaml. The upstream image has no `littlessollm-entrypoint`, so
+# the secrets come in as env from a Secret here (envFrom).
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-start
+data:
+  start.sh: |
+    #!/bin/sh
+    if [ -f /opt/lsso/littlessollm/asgi.py ] \
+       && PYTHONPATH=/opt/lsso python3 -c 'import littlessollm.config, littlessollm.sso, littlessollm.auth'; then
+      export PYTHONPATH=/opt/lsso
+      exec uvicorn littlessollm.asgi:app --host 0.0.0.0 --port 4000
+    fi
+    echo "WARN: littlessollm not importable, starting plain litellm without IdP login" >&2
+    exec litellm --config /app/config.yaml --port 4000 --num_workers 1
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-env
+type: Opaque
+stringData:
+  LITELLM_MASTER_KEY: "sk-REPLACE_ME"
+  LITELLM_SALT_KEY: "REPLACE_ME"            # never change it again: it encrypts data in the DB
+  DATABASE_URL: "postgresql://user:pass@litellm-db:5432/litellm"
+  OIDC_CLIENT_SECRET: "REPLACE_ME"          # read by littlessollm.sso
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: litellm}
+  template:
+    metadata:
+      labels: {app: litellm}
+    spec:
+      initContainers:
+        - name: install-littlessollm
+          image: ghcr.io/berriai/litellm-database:main-stable
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              { python3 -m ensurepip --upgrade >/dev/null
+              && python3 -m pip install --quiet --disable-pip-version-check --no-deps --target /opt/lsso 'littlessollm>=0.0.4'; }
+              || echo "WARN: pip install littlessollm failed"
+          volumeMounts:
+            - {name: lsso, mountPath: /opt/lsso}
+        - name: migrate
+          image: ghcr.io/berriai/litellm-database:main-stable
+          command: ["litellm", "--config", "/app/config.yaml", "--skip_server_startup"]
+          envFrom: [{secretRef: {name: litellm-env}}]
+          volumeMounts:
+            - {name: config, mountPath: /app/config.yaml, subPath: config.yaml, readOnly: true}
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm-database:main-stable
+          command: ["/bin/sh", "/opt/start/start.sh"]
+          args: []
+          ports: [{name: http, containerPort: 4000}]
+          envFrom: [{secretRef: {name: litellm-env}}]
+          env:
+            # LiteLLM's startup builds the router from CONFIG_FILE_PATH only.
+            - {name: CONFIG_FILE_PATH, value: /app/config.yaml}
+            - {name: IDP_MAPPING_CONFIG, value: /etc/litellm/idp-mapping.yaml}
+          readinessProbe:
+            httpGet: {path: /health/readiness, port: http}
+          livenessProbe:
+            httpGet: {path: /health/liveliness, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /app/config.yaml, subPath: config.yaml, readOnly: true}
+            - {name: idp-mapping, mountPath: /etc/litellm, readOnly: true}
+            - {name: lsso, mountPath: /opt/lsso, readOnly: true}
+            - {name: start, mountPath: /opt/start, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: litellm-config}          # the regular LiteLLM config.yaml
+        - name: idp-mapping
+          configMap: {name: litellm-idp-mapping}     # see k8s-idp-auth.yaml
+        - name: lsso
+          emptyDir: {}
+        - name: start
+          configMap: {name: litellm-start}
