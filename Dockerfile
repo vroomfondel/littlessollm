@@ -50,8 +50,17 @@ COPY littlessollm ./littlessollm
 #
 # redis extra: only needed if REDIS_URL points at a real cache backend;
 # harmless to always install — the in-memory cache is used when unset.
+#
+# Constraints = litellm's own venv as shipped: pip may ADD packages, but never
+# up- or downgrade one litellm already has (without this, a littlessollm
+# floor above litellm's pin silently swapped e.g. fastapi 0.136 -> 0.165 and
+# redis 5 -> 8, breaking redisvl's redis<6). A conflict now fails the build
+# instead. (No `pip check`: the base image already fails it on its own,
+# e.g. litellm-admin-mcp pins mcp==2.2.0 while litellm ships mcp 2.3.0.)
 RUN python3 -m ensurepip --upgrade \
- && python3 -m pip install --no-cache-dir ".[redis]"
+ && python3 -m pip freeze --exclude-editable > /tmp/litellm-constraints.txt \
+ && python3 -m pip install --no-cache-dir -c /tmp/litellm-constraints.txt ".[redis]" \
+ && rm -f /tmp/litellm-constraints.txt
 
 # Purely informational build provenance, exposed via ENV for runtime
 # introspection, same as LITELLM_VERSION above. Nothing at runtime may

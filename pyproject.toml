@@ -35,25 +35,32 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 
+# Runtime floors are deliberately LOW: littlessollm is installed into litellm's
+# own venv (see Dockerfile), so every package below is already there in the
+# version litellm pins. A floor above that version makes pip silently replace
+# litellm's dependencies (e.g. fastapi 0.136 -> 0.165) with untested ones. Only
+# raise a floor when littlessollm's own code needs it, and never above what the
+# current litellm-database image ships.
 dependencies = [
     # --- Web / ASGI (mounts onto litellm's own FastAPI app) ---
-    "fastapi>=0.162.0",
-    "starlette>=1.10.0",
-    "httpx>=0.28.1",
+    "fastapi>=0.115",
+    "starlette>=0.38",
+    "httpx>=0.28",
 
     # --- OIDC / JWT ---
-    "fastapi-sso>=0.23.0",          # generic OIDC provider for the UI-SSO router
-    "pyjwt[crypto]>=2.15.1",         # JWKS validation for the API-auth middleware
+    "fastapi-sso>=0.16",          # generic OIDC provider for the UI-SSO router
+    "pyjwt[crypto]>=2.8",         # JWKS validation for the API-auth middleware
 
     # --- Config / secrets ---
-    "PyYAML>=6.0.3",                # idp-mapping.yaml + aggregated secrets file
+    "PyYAML>=6.0",                # idp-mapping.yaml + aggregated secrets file
 ]
 
 [project.optional-dependencies]
 # Only needed if REDIS_URL is set (shared virtual-key cache across replicas);
 # without it, littlessollm.auth falls back to an in-memory per-process cache.
+# <6: litellm's redisvl (0.4.x) requires redis<6.0; see the runtime-floor note above.
 redis = [
-    "redis>=8.1.0",
+    "redis>=5.0,<6",
 ]
 dev = [
     "ruff>=0.17.3",                 # lint + format (import sort, style)
