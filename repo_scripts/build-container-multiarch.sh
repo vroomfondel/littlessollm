@@ -275,13 +275,13 @@ copy_image_from_remote() {
     local -a pv_args=(-ptebar)
     [[ -n "${size}" ]] && pv_args+=(-s "${size}")
     set -o pipefail
-    podman --connection "${connection}" image save "${image}" \
+    podman --connection "${connection}" image save --format oci-archive "${image}" \
       | pv "${pv_args[@]}" \
       | podman image load \
       || die "streamed image transfer of ${image} failed"
   else
     set -o pipefail
-    podman --connection "${connection}" image save "${image}" \
+    podman --connection "${connection}" image save --format oci-archive "${image}" \
       | podman image load \
       || die "streamed image transfer of ${image} failed"
   fi
@@ -446,10 +446,21 @@ build_with_podman() {
   done
   local copy_duration=$(( SECONDS - copy_start ))
 
-  # Create manifest from all platform images
+  # Create manifest from all platform images.
+  #
+  # No `--replace`: podman has never had that flag (5.7 offers `--amend`, which
+  # is different -- it MERGES into an existing list, so a stale entry from an
+  # earlier run would survive into the pushed index). The list is removed here
+  # instead, immediately before creating it. There is already an rm at the top
+  # of this function; this second one covers a run that failed after the builds,
+  # which leaves a list behind that the earlier rm never sees.
+  #
+  # Only reachable when `docker` IS podman (see is_podman) -- on a host with
+  # real Docker the buildx path runs instead, which is why this went unnoticed.
   log "Creating manifest: ${DOCKER_IMAGE}"
-  echo podman manifest create --replace "${DOCKER_IMAGE}" "${platform_tags[@]}"
-  podman manifest create --replace "${DOCKER_IMAGE}" "${platform_tags[@]}"
+  podman manifest rm "${DOCKER_IMAGE}" 2>/dev/null || true
+  echo podman manifest create "${DOCKER_IMAGE}" "${platform_tags[@]}"
+  podman manifest create "${DOCKER_IMAGE}" "${platform_tags[@]}"
 
   if [[ -n "${DOCKER_IMAGE_LATEST}" && "${DOCKER_IMAGE}" != *:latest ]]; then
     log "Tagging as latest: ${DOCKER_IMAGE_LATEST}"
