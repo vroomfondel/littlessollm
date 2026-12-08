@@ -32,6 +32,7 @@ ui_sso:
 
 # --- API-Auth: Gruppe -> Team/Models/Rolle/Limits ---
 api_auth:
+  enabled: true                  # false = nur UI-Login, keine IdP-JWTs an der API
   default_team_id: team-default
   default_role: internal_user
 

@@ -139,6 +139,7 @@ oidc: {discovery_url, issuer, jwks_url, audience, algorithms, scope,
        group_claim, sub_claim, redirect_uri, client_id?, allowed_email_domain?}
 ui_sso: {role_map: {role: [groups...]}, default_role}
 api_auth:
+  enabled                                     # default true; false = UI login only
   default_team_id, default_role
   team_map:       {team_id: [groups...]}
   models_by_team: {team_id: [models...]}      # empty = all
@@ -151,7 +152,9 @@ Full example: [`k8s-deploy/idp-mapping.example.yaml`](k8s-deploy/idp-mapping.exa
 
 ## Request flow (API)
 
-`Authorization: Bearer <IdP-JWT>` to `/v1/*`:
+`Authorization: Bearer <IdP-JWT>` to `/v1/*` (only with `api_auth.enabled`,
+the default; with `enabled: false` the middleware is not registered and a
+JWT reaches LiteLLM unchanged, which rejects it):
 
 1. `sk-...` / no token → passed through unchanged to LiteLLM.
 2. JWT → verify signature (JWKS), `iss`/`aud`/`exp`.

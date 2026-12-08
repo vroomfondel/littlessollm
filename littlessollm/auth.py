@@ -275,9 +275,9 @@ class IdpJwtToVirtualKey(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         """Validate an IdP JWT (if present) and rewrite it to a virtual key.
 
-        Requests without a bearer token, with an existing ``sk-...`` key, or
-        matching one of the configured ``public_prefixes`` pass through
-        unchanged.
+        Requests without a bearer token, with an existing ``sk-...`` key,
+        matching one of the configured ``public_prefixes``, or arriving while
+        ``api_auth.enabled`` is ``False`` pass through unchanged.
 
         Args:
             request: The incoming request.
@@ -287,6 +287,9 @@ class IdpJwtToVirtualKey(BaseHTTPMiddleware):
             The downstream response, or a ``401``/``500`` JSON error
             response if token validation or key provisioning fails.
         """
+        if not cfg.api_auth_enabled():
+            return await call_next(request)
+
         default_public_prefixes = [
             "/health",
             "/my-sso",

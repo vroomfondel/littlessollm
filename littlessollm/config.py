@@ -115,6 +115,8 @@ class ApiAuthConfig(TypedDict, total=False):
     """The ``api_auth:`` section: IdP group to team/model/role/limit mapping.
 
     Attributes:
+        enabled: Whether IdP-JWT API auth is active at all. Defaults to
+            ``True``; ``False`` leaves only the UI login.
         default_team_id: Team assigned when no group in ``team_map`` matches.
         default_role: Role assigned when no group in ``role_map`` matches.
         team_map: Ordered mapping of team ID to the list of IdP groups that
@@ -129,6 +131,7 @@ class ApiAuthConfig(TypedDict, total=False):
             intercepts (health checks, the UI, docs, ...).
     """
 
+    enabled: bool
     default_team_id: str
     default_role: str
     team_map: dict[str, list[str]]
@@ -237,6 +240,16 @@ def api_auth() -> ApiAuthConfig:
     """
     value: ApiAuthConfig = get_config().get("api_auth", {})
     return value
+
+
+def api_auth_enabled() -> bool:
+    """Return whether IdP-JWT API auth is switched on.
+
+    Returns:
+        ``api_auth.enabled``, or ``True`` if unset so existing configs keep
+        their behaviour.
+    """
+    return bool(api_auth().get("enabled", True))
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ import os
 
 from litellm.proxy.proxy_server import app  # the real LiteLLM FastAPI app
 
+from . import config as cfg
 from .auth import IdpJwtToVirtualKey  # API auth   (/v1/*)
 from .sso import router as oidc_router  # UI login (/my-sso/*)
 
@@ -38,7 +39,9 @@ app.include_router(oidc_router)
 #    runs after LiteLLM's own proxy_server import (which registers its own
 #    middleware/dependencies), IdpJwtToVirtualKey ends up outermost and sees
 #    every request before LiteLLM's user_api_key_auth dependency does.
-app.add_middleware(IdpJwtToVirtualKey)
+#    Skipped with api_auth.enabled: false; re-enabling needs a restart.
+if cfg.api_auth_enabled():
+    app.add_middleware(IdpJwtToVirtualKey)
 
 
 async def _load_config(config_path: str) -> None:

@@ -139,3 +139,22 @@ def test_ui_sso_and_api_auth_default_to_empty_dict(tmp_path: Path, monkeypatch: 
 
     assert config.ui_sso() == {}
     assert config.api_auth() == {}
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        ("", True),
+        ("api_auth:\n  default_role: internal_user\n", True),
+        ("api_auth:\n  enabled: true\n", True),
+        ("api_auth:\n  enabled: false\n", False),
+    ],
+)
+def test_api_auth_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str, expected: bool) -> None:
+    cfg_file = tmp_path / "idp-mapping.yaml"
+    cfg_file.write_text("oidc:\n  issuer: https://idp.example.com\n" + section)
+    monkeypatch.setattr(config, "CONFIG_PATH", str(cfg_file))
+    config._mapping_cache.data = None
+    config._mapping_cache.mtime = None
+
+    assert config.api_auth_enabled() is expected
