@@ -49,7 +49,7 @@ jobs:
       # Same discovery logic (and rationale) as repo_scripts/build-container-multiarch.sh
       # uses locally -- kept in one shared script so CI and local builds can
       # never drift onto different litellm versions.
-      - name: Discover current litellm-database -stable tag
+      - name: Discover newest litellm-database release
         id: litellm_version
         run: |
           set -euo pipefail

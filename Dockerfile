@@ -4,21 +4,22 @@
 # on top, installed as the `littlessollm` package. Build context = repo root
 # (see repo_scripts/build-container-multiarch.sh).
 #
-# LITELLM_VERSION pins the upstream image. litellm publishes both a floating
-# `main-latest` tag and version-pinned `main-vX.Y.Z(-stable)` tags; litellm's
+# LITELLM_VERSION pins the upstream image. litellm publishes the floating
+# `main-stable` (stable channel) and `main-latest` tags plus version-pinned
+# `vX.Y.Z` tags (`main-vX.Y.Z-stable` only up to v1.83.14); litellm's
 # own docs recommend pinning a version (or digest) over `:latest` for
 # reproducible builds/rollbacks: https://docs.litellm.ai/docs/proxy/deploy
 #
 # The default below is ONLY a fallback for a bare `docker build .` run
 # without our tooling (kept roughly current, but not authoritative).
 # repo_scripts/build-container-multiarch.sh is the actual source of truth:
-# it curls ghcr.io live for the newest "-stable" tag at build time and passes
+# it resolves the newest `vX.Y.Z` release tag on ghcr.io at build time and passes
 # it in via --build-arg (or honors an explicit LITELLM_VERSION env override
 # for a fully reproducible/pinned build) — it never reads this line back, so
 # there's a one-way flow (script decides -> Dockerfile receives), not the
 # other way round. It also tags our own image to match (plus a floating
 # :latest alias) — see that script for details.
-ARG LITELLM_VERSION=main-v1.83.14-stable
+ARG LITELLM_VERSION=v1.110.4
 FROM ghcr.io/berriai/litellm-database:${LITELLM_VERSION}
 
 # Re-declare after FROM (ARG scope resets per build stage) so the value

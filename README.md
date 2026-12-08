@@ -208,13 +208,14 @@ Prisma client generation + Node-built admin UI — rebuilding that ourselves
 would duplicate exactly the litellm-internal build pipeline this project
 is designed not to fork. `LITELLM_VERSION` is instead determined **live**:
 `repo_scripts/build-container-multiarch.sh` `curl`s the ghcr.io tag index
-at build time for the current newest `main-vX.Y.Z-stable` tag (litellm's
-own recommendation — not `:latest`, see the
+at build time for the newest `vX.Y.Z` release tag (not the floating
+`main-stable`, which can lag releases; `-rc`/nightly tags are ignored; a
+pinned version is litellm's own recommendation — not `:latest`, see the
 [litellm docs](https://docs.litellm.ai/docs/proxy/deploy)) and passes it
 in via `--build-arg`; the `ARG LITELLM_VERSION=...` in the Dockerfile is
 only an offline fallback for a bare `docker build .` without this script.
 Override for a reproducible pin:
-`LITELLM_VERSION=main-vX.Y.Z-stable make container`.
+`LITELLM_VERSION=vX.Y.Z make container`.
 
 Multi-arch image (amd64 + arm64, arm64 built natively on a remote Podman
 host), pushed to **`ghcr.io/vroomfondel/littlessollm`** (tag =
