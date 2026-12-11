@@ -32,6 +32,7 @@ cfg.export_litellm_config_path()
 from litellm.proxy.proxy_server import app  # noqa: E402  # the real LiteLLM FastAPI app
 
 from .auth import IdpJwtToVirtualKey  # noqa: E402  # API auth   (/v1/*)
+from .parallel_limit import ParallelLimitMiddleware  # noqa: E402  # per-user parallel request cap
 from .sso import install_ui_discovery_override  # noqa: E402
 from .sso import router as oidc_router  # noqa: E402  # UI login (/my-sso/*)
 
@@ -39,12 +40,23 @@ from .sso import router as oidc_router  # noqa: E402  # UI login (/my-sso/*)
 app.include_router(oidc_router)
 install_ui_discovery_override(app)
 
-# 2) Register the API-auth middleware BEFORE LiteLLM's own auth.
-#    add_middleware() wraps the app one layer further out each time it's
-#    called, and Starlette dispatches outermost-first -- so as long as this
-#    runs after LiteLLM's own proxy_server import (which registers its own
-#    middleware/dependencies), IdpJwtToVirtualKey ends up outermost and sees
-#    every request before LiteLLM's user_api_key_auth dependency does.
-#    Skipped with api_auth.enabled: false; re-enabling needs a restart.
+# 2) Register the middlewares. add_middleware() wraps the app one layer
+#    further out each time it's called, and Starlette dispatches
+#    outermost-first -- so as long as this runs after LiteLLM's own
+#    proxy_server import (which registers its own middleware/dependencies),
+#    whatever is added last ends up outermost and sees every request before
+#    LiteLLM's user_api_key_auth dependency does.
+#
+#    Order matters: ParallelLimitMiddleware is added FIRST so it sits INSIDE
+#    IdpJwtToVirtualKey. It then already sees the rewritten ``sk-...`` virtual
+#    key instead of the IdP JWT. It is independent of api_auth.enabled.
+#    Skipped with parallel_limit.enabled: false (the default).
+if cfg.parallel_limit_enabled():
+    app.add_middleware(ParallelLimitMiddleware)
+
+#    IdpJwtToVirtualKey is added last, so it is outermost and runs before
+#    both the limiter and LiteLLM's own key auth.
+#    Skipped with api_auth.enabled: false.
+#    Re-enabling either middleware needs a restart.
 if cfg.api_auth_enabled():
     app.add_middleware(IdpJwtToVirtualKey)

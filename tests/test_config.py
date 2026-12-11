@@ -173,3 +173,23 @@ def test_api_auth_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secti
 def test_export_litellm_config_path(environ: dict[str, str], expected: str | None) -> None:
     assert config.export_litellm_config_path(environ) == expected
     assert environ.get("CONFIG_FILE_PATH") == expected
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        ("", False),
+        ("parallel_limit:\n  cache_seconds: 30\n", False),
+        ("parallel_limit:\n  enabled: true\n", True),
+        ("parallel_limit:\n  enabled: false\n", False),
+    ],
+)
+def test_parallel_limit_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str, expected: bool) -> None:
+    cfg_file = tmp_path / "idp-mapping.yaml"
+    cfg_file.write_text("oidc:\n  issuer: https://idp.example.com\n" + section)
+    monkeypatch.setattr(config, "CONFIG_PATH", str(cfg_file))
+    config._mapping_cache.data = None
+    config._mapping_cache.mtime = None
+
+    assert config.parallel_limit_enabled() is expected
+    assert config.parallel_limit() == ({"enabled": expected} if "enabled" in section else config.parallel_limit())

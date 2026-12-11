@@ -143,6 +143,25 @@ class ApiAuthConfig(TypedDict, total=False):
     public_prefixes: list[str]
 
 
+class ParallelLimitConfig(TypedDict, total=False):
+    """The ``parallel_limit:`` section: per-LiteLLM-user parallel request cap.
+
+    Attributes:
+        enabled: Whether the middleware is registered at all. Defaults to
+            ``False``. Read once at startup; changing it needs a restart.
+        cache_seconds: TTL of the in-process key-to-user and user-to-limit
+            lookup caches. Defaults to 60. Read per request.
+        fail_closed: If true, a failed limit lookup (database error or no
+            prisma client) rejects the request with 503; otherwise it is
+            let through with a warning. Defaults to ``False``. Read per
+            request.
+    """
+
+    enabled: bool
+    cache_seconds: int
+    fail_closed: bool
+
+
 class MappingConfig(TypedDict, total=False):
     """The full parsed ``idp-mapping.yaml`` document.
 
@@ -150,11 +169,13 @@ class MappingConfig(TypedDict, total=False):
         oidc: IdP endpoints and token-validation settings.
         ui_sso: IdP group to admin-UI role mapping.
         api_auth: IdP group to team/model/role/limit mapping for API auth.
+        parallel_limit: Per-user parallel request limit settings.
     """
 
     oidc: OidcConfig
     ui_sso: UiSsoConfig
     api_auth: ApiAuthConfig
+    parallel_limit: ParallelLimitConfig
 
 
 @dataclass
@@ -251,6 +272,29 @@ def api_auth_enabled() -> bool:
         their behaviour.
     """
     return bool(api_auth().get("enabled", True))
+
+
+def parallel_limit() -> ParallelLimitConfig:
+    """Return the ``parallel_limit:`` section of the mapping config.
+
+    Returns:
+        The section, or ``{}`` if absent.
+    """
+    value: ParallelLimitConfig = get_config().get("parallel_limit", {})
+    return value
+
+
+def parallel_limit_enabled() -> bool:
+    """Return whether the per-user parallel request limit is switched on.
+
+    Only evaluated at startup (``asgi.py`` registers the middleware or not),
+    so flipping it needs a restart, like ``api_auth.enabled``. ``cache_seconds``
+    and ``fail_closed`` are read per request and follow ConfigMap updates.
+
+    Returns:
+        ``parallel_limit.enabled``, or ``False`` if unset.
+    """
+    return bool(parallel_limit().get("enabled", False))
 
 
 def export_litellm_config_path(environ: MutableMapping[str, str] | None = None) -> str | None:
