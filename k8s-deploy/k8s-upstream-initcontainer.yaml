@@ -117,7 +117,7 @@ spec:
           image: ghcr.io/berriai/litellm-database:main-stable
           command: ["/bin/sh", "/opt/start/install.sh"]
           env:
-            - {name: LSSO_PACKAGE, value: "littlessollm>=0.0.8"}
+            - {name: LSSO_PACKAGE, value: "littlessollm>=0.0.9"}
             - {name: LSSO_TARGET, value: /opt/lsso}
           volumeMounts:
             - {name: lsso, mountPath: /opt/lsso}
