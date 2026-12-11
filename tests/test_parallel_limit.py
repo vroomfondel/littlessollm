@@ -23,6 +23,12 @@ _LITELLM_ROUTES = [
     "/v1/files/{file_id}",
     "/anthropic/*",
     "/v1/messages/count_tokens",
+    "/v1beta/models/{model_name:path}:countTokens",
+    "/v1beta/models/{model_name:path}:generateContent",
+    "/v1beta/models/{model_name:path}:streamGenerateContent",
+    "/models/{model_name:path}:generateContent",
+    "/models/{model_name:path}:streamGenerateContent",
+    "/v1/mcp/server/{path:path}",
 ]
 
 
@@ -295,6 +301,10 @@ async def test_never_counted(env: Env, case: str) -> None:
         "/v1/threads/t1/messages",
         "/v1/files/f1",
         "/anthropic/v1/messages",
+        "/v1beta/models",
+        "/v1beta/models/x",
+        "/v1beta/models/x:countTokens",
+        "/v1/mcp/server/a/b",
     ],
 )
 async def test_non_llm_paths_not_counted(env: Env, path: str) -> None:
@@ -331,6 +341,10 @@ async def test_non_llm_paths_not_counted(env: Env, path: str) -> None:
         "/engines/gpt-4/chat/completions",
         "/v1/threads/abc/runs",
         "/v1/chat/completions/",
+        "/v1beta/models/x:generateContent",
+        "/v1beta/models/x:streamGenerateContent",
+        "/models/a/b:streamGenerateContent",
+        "/models/a/b:generateContent",
     ],
 )
 async def test_llm_paths_counted(env: Env, path: str) -> None:
@@ -530,3 +544,57 @@ async def test_log_lines_have_no_key(env: Env) -> None:
     assert "parallel_limit admitted user_id=alice in_flight=1 limit=2" in joined
     assert "parallel_limit rejected user_id=alice in_flight=2 limit=2" in joined
     assert "sk-a1" not in joined
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+async def test_zero_or_negative_limit_is_unlimited(env: Env, limit: int) -> None:
+    assert env.prisma is not None
+    env.prisma.add_user("alice", limit)
+    mw = _mw()
+    calls = [await Call(mw, _scope(), _blocking_app).start() for _ in range(10)]
+    assert mw._counts == {}
+    assert all(c.status is None for c in calls)  # none rejected
+    for c in calls:
+        c.go.set()
+    await _settle()
+    assert all(c.status == 200 for c in calls)
+
+
+@pytest.mark.parametrize("path", ["/v1beta/models/x:generateContent", "/models/a/b:streamGenerateContent"])
+async def test_google_query_key_resolves_key(env: Env, path: str) -> None:
+    mw = _mw()
+    scope = _scope(path, headers={}, query_string=b"alt=sse&key=sk-a1")
+    c1 = await Call(mw, scope, _blocking_app).start()
+    c2 = await Call(mw, scope, _blocking_app).start()
+    assert mw._counts == {"alice": 2}
+    c3 = await Call(mw, scope, _blocking_app).start()
+    assert c3.status == 429
+    for c in (c1, c2):
+        c.go.set()
+    await _settle()
+
+
+async def test_google_routes_counted_without_litellm_list(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parallel_limit, "_litellm_llm_routes", lambda: [])
+    mw = _mw()
+    c = await Call(mw, _scope("/v1beta/models/a/b:generateContent"), _blocking_app).start()
+    assert mw._counts == {"alice": 1}
+    c.go.set()
+    await _settle()
+
+
+async def test_query_key_only_on_google_routes_and_after_headers(env: Env) -> None:
+    assert env.prisma is not None
+    env.prisma.add_key("sk-b", "bob")
+    env.prisma.add_user("bob", 1)
+    mw = _mw()
+    # Not a generateContent route: ?key= is ignored, the request has no key.
+    c1 = await Call(mw, _scope(headers={}, query_string=b"key=sk-a1"), _blocking_app).start()
+    assert mw._counts == {}
+    # A header wins over the query parameter.
+    scope = _scope("/v1beta/models/x:generateContent", headers={"x-goog-api-key": "sk-b"}, query_string=b"key=sk-a1")
+    c2 = await Call(mw, scope, _blocking_app).start()
+    assert mw._counts == {"bob": 1}
+    for c in (c1, c2):
+        c.go.set()
+    await _settle()

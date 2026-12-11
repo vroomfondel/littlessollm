@@ -253,7 +253,7 @@ curl -X POST https://llm.example.com/user/update \
   -d '{"user_id": "alice@example.com", "max_parallel_requests": 2}'
 ```
 
-`null` means unlimited. Keys without a `user_id`, or whose `user_id` has no
+`null`, `0` or a negative value means unlimited. Keys without a `user_id`, or whose `user_id` has no
 row in the user table (e.g. service keys), are unlimited. The master key is
 always unlimited.
 
@@ -264,12 +264,14 @@ ends. With `api_auth` on, the limiter sits inside `IdpJwtToVirtualKey`, so
 IdP-JWT callers are counted under the LiteLLM user of their minted virtual
 key. The key is read in LiteLLM's own precedence order: `x-litellm-api-key`,
 `Authorization: Bearer`, `api-key`, `x-api-key`, `x-goog-api-key`,
-`Ocp-Apim-Subscription-Key`. A custom `general_settings.litellm_key_header_name`
+`Ocp-Apim-Subscription-Key`, and on Google `generateContent` routes finally
+the `?key=` query parameter. A custom `general_settings.litellm_key_header_name`
 is not supported: requests authenticated through it are not counted.
 
 Only inference routes count, with and without `/v1`: chat/completions,
 completions, embeddings, responses, messages, images/*, audio/*, rerank,
-moderations. On top of this built-in list, the inference entries of LiteLLM's
+moderations, plus Google's `/v1beta/models/<model>:generateContent` and
+`:streamGenerateContent` (also without `/v1beta`). On top of this built-in list, the inference entries of LiteLLM's
 `LiteLLMRoutes.llm_api_routes` are added where available (e.g.
 `/engines/{model}/chat/completions`, `/v1/threads/{thread_id}/runs`). The
 rest of that list (model listing, files, batches, `count_tokens`) puts no load

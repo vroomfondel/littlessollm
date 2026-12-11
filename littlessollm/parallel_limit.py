@@ -11,8 +11,8 @@ Flow per request:
 2. The virtual key is read from the headers the way LiteLLM does.
 3. The master key, non-``sk-`` tokens and unknown keys are never limited. The
    key's ``user_id`` and then the user's ``max_parallel_requests`` come from
-   the database through two TTL caches. No user, no user row or ``null``
-   limit means unlimited (service keys).
+   the database through two TTL caches. No user, no user row, or a limit that
+   is ``null``, 0 or negative means unlimited (service keys).
 4. An in-process counter per ``user_id`` admits the request or rejects it
    immediately with HTTP 429 (no queueing).
 
@@ -32,6 +32,7 @@ import time
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs
 
 from loguru import logger
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -57,6 +58,10 @@ _BASE_ROUTES = (
 )
 _PREFIXES = ("", "/v1")
 
+# Google (Gemini) inference endpoints. The model name may contain slashes.
+_GOOGLE_TAILS = (":generateContent", ":streamGenerateContent")
+_GOOGLE_ROUTES = tuple(f"{prefix}/models/.+(?:{'|'.join(_GOOGLE_TAILS)})" for prefix in ("", "/v1beta"))
+
 # Last path segments (after template normalisation) that mark a route taken
 # from LiteLLM's list as an inference endpoint. Everything else in that list
 # (model listing, files, batches, key/team admin, token counter, ...) does
@@ -70,6 +75,7 @@ _INFERENCE_TAILS = (
     "/rerank",
     "/moderations",
     "/runs",
+    *_GOOGLE_TAILS,
 )
 _INFERENCE_TAIL_RE = re.compile(r"/(images|audio)/[^/{}*]+$")
 
@@ -82,13 +88,15 @@ def _template_to_regex(route: str) -> str:
 
     Returns:
         A regex source matching the route with each ``{param}`` as one path
-        segment.
+        segment and each ``{param:path}`` as one or more segments.
     """
-    return "".join(
-        "[^/]+" if part.startswith("{") and part.endswith("}") else re.escape(part)
-        for part in re.split(r"(\{[^{}]+\})", route)
-        if part
-    )
+
+    def convert(part: str) -> str:
+        if not (part.startswith("{") and part.endswith("}")):
+            return re.escape(part)
+        return ".+" if part.endswith(":path}") else "[^/]+"
+
+    return "".join(convert(part) for part in re.split(r"(\{[^{}]+\})", route) if part)
 
 
 def _is_inference_route(route: str) -> bool:
@@ -99,7 +107,8 @@ def _is_inference_route(route: str) -> bool:
 
     Returns:
         ``True`` for chat/completion/embedding/response/messages/rerank/
-        moderation/image/audio/run routes. ``False`` for wildcards
+        moderation/image/audio/run routes and Google's ``:generateContent``/
+        ``:streamGenerateContent``. ``False`` for wildcards
         (pass-through prefixes), count_tokens, thread message management
         and everything else.
     """
@@ -135,6 +144,7 @@ def _route_patterns() -> re.Pattern[str]:
         with templated segments matching exactly one path segment.
     """
     alternatives = [f"{p}/{b}" for p in _PREFIXES for b in _BASE_ROUTES]
+    alternatives += _GOOGLE_ROUTES
     alternatives += [_template_to_regex(r) for r in _litellm_llm_routes() if _is_inference_route(r)]
     return re.compile("(?:" + "|".join(alternatives) + ")")
 
@@ -193,7 +203,8 @@ def extract_api_key(headers: list[tuple[bytes, bytes]]) -> str | None:
     present of ``x-litellm-api-key``, ``Authorization`` (when non-empty),
     ``API-Key`` (Azure), ``x-api-key`` (Anthropic), ``x-goog-api-key``
     (Google AI Studio) and ``Ocp-Apim-Subscription-Key`` (Azure APIM) wins;
-    later ones are ignored. A custom ``litellm_key_header_name`` from
+    later ones are ignored. The ``?key=`` query parameter of Google routes
+    is handled by :func:`extract_query_api_key`. A custom ``litellm_key_header_name`` from
     ``general_settings`` is not considered.
 
     Args:
@@ -218,6 +229,26 @@ def extract_api_key(headers: list[tuple[bytes, bytes]]) -> str | None:
             continue
         return _bearer(value) if name in ("x-litellm-api-key", "authorization") else value
     return None
+
+
+def extract_query_api_key(scope: Scope) -> str | None:
+    """Read the key from the ``key`` query parameter of a Google route.
+
+    Mirrors the last header-less stage of LiteLLM's ``get_api_key``: only
+    ``generateContent``/``streamGenerateContent`` routes accept ``?key=``.
+
+    Args:
+        scope: The HTTP scope.
+
+    Returns:
+        The token, or ``None`` if the route is not a Google inference route
+        or carries no ``key`` parameter.
+    """
+    path: str = scope.get("path", "")
+    if "generateContent" not in path and "streamGenerateContent" not in path:
+        return None
+    values = parse_qs(bytes(scope.get("query_string", b"")).decode("latin-1")).get("key")
+    return values[0] if values else None
 
 
 class _LookupError(Exception):
@@ -324,7 +355,8 @@ class ParallelLimitMiddleware:
 
         Returns:
             ``None`` if the request is unlimited (master key, non-``sk-``
-            token, key without user, user without row or limit).
+            token, key without user, user without row, or a limit that is
+            ``null``, 0 or negative).
 
         Raises:
             _LookupError: If the database lookup failed. Failures are not cached.
@@ -367,7 +399,9 @@ class ParallelLimitMiddleware:
             limit = getattr(user_row, "max_parallel_requests", None) if user_row is not None else None
             self._prune(self._limit_cache, now)
             self._limit_cache[user_id] = (now + ttl, limit)
-        return None if limit is None else (user_id, int(limit))
+        if limit is None or int(limit) <= 0:
+            return None
+        return user_id, int(limit)
 
     @staticmethod
     def _prune(cache: MutableMapping[str, tuple[float, Any]], now: float) -> None:
@@ -425,7 +459,7 @@ class ParallelLimitMiddleware:
         if scope["type"] != "http" or not self._is_llm_route(scope):
             await self.app(scope, receive, send)
             return
-        token = extract_api_key(scope.get("headers", []))
+        token = extract_api_key(scope.get("headers", [])) or extract_query_api_key(scope)
         if not token:
             await self.app(scope, receive, send)
             return
