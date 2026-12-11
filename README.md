@@ -34,7 +34,7 @@ litellm's MIT core.
 
 | Part | Path | What it is |
 |---|---|---|
-| **Auth package** | `littlessollm/` | `config.py` (YAML loader + secrets), `sso.py` (UI login router), `auth.py` (API-auth middleware), `asgi.py` (no-fork wiring into the real LiteLLM app), `entrypoint.py` (secrets-from-file wrapper). |
+| **Auth package** | `littlessollm/` | `config.py` (YAML loader + secrets), `sso.py` (UI login router), `auth.py` (API-auth middleware), `parallel_limit.py` (per-user parallel limit middleware), `asgi.py` (no-fork wiring into the real LiteLLM app), `entrypoint.py` (secrets-from-file wrapper). |
 | **Deploy examples** | `k8s-deploy/` | `idp-mapping.example.yaml` (ConfigMap content), `k8s-idp-auth.yaml` (ConfigMap + Secret + Deployment, own image), `k8s-upstream-initcontainer.yaml` (official image + pip install in an init container, no own image). |
 | **Container** | `Dockerfile` | Base = `ghcr.io/berriai/litellm-database`, `littlessollm` installed on top. |
 | **Container & CI toolkit** | `repo_scripts/` | Multi-arch (amd64+arm64) image build to ghcr.io + one-time GitHub bootstrap. |
@@ -154,6 +154,7 @@ api_auth:
   limits_by_team: {team_id: {tpm_limit,rpm_limit,max_budget,budget_duration}}
   cache:          {skew_seconds, key_grace_seconds, min_key_seconds}
   public_prefixes: [...]
+parallel_limit: {enabled, cache_seconds, fail_closed}   # default off
 ```
 
 Full example: [`k8s-deploy/idp-mapping.example.yaml`](k8s-deploy/idp-mapping.example.yaml).
@@ -206,9 +207,86 @@ forces a fresh mint.
 `ReturnedUITokenObject` + HS256/master_key cookie; `generate_key_helper_fn`
 signature; `insert_sso_user`; the `get_ui_config` discovery route;
 `fastapi_sso.sso.generic.create_provider`; the `CONFIG_FILE_PATH`
-lookup in `proxy_startup_event`. All of them are
+lookup in `proxy_startup_event`; for the parallel limit
+`litellm.proxy._types.hash_token` and `LiteLLMRoutes.llm_api_routes`,
+`prisma_client` and `master_key` from `litellm.proxy.proxy_server`, and the
+tables `litellm_verificationtoken` (column `user_id`) and `litellm_usertable`
+(column `max_parallel_requests`). All of them are
 currently mirrored exactly, but they're internal MIT APIs without a
 stability guarantee — double-check after litellm/fastapi-sso upgrades.
+
+## Per-user parallel limit
+
+Caps how many LLM requests a LiteLLM user (`user_id`) has in flight at the
+same time, summed over all of that user's virtual keys. LiteLLM (checked
+against 1.110.4) enforces `max_parallel_requests` only per key. The value on
+the user is stored in `LiteLLM_UserTable` but not enforced
+(`parallel_request_limiter_v3` only knows rpm/tpm for the user), so a user
+with three keys gets three times the parallelism. The limit protects the GPU
+cluster behind the proxy.
+
+Configuration (in the IdP mapping YAML, independent of `api_auth.enabled`):
+
+```yaml
+parallel_limit:
+  enabled: true          # default false; false = middleware not registered
+  cache_seconds: 60      # default 60
+  fail_closed: false     # default false
+```
+
+- `enabled`: when false, the middleware is not registered at all. Changing
+  it needs a restart.
+- `cache_seconds`: key → `user_id` and user → limit lookups are cached
+  in-process for this long, so a changed limit takes up to that long to
+  apply.
+- `fail_closed`: if the DB lookup fails, the request is let through with a
+  warning log by default. With `true` it is rejected with 503 instead
+  (`type: service_unavailable_error`, `Retry-After: 1`).
+
+**Where the limit comes from:** `LiteLLM_UserTable.max_parallel_requests` of
+the user owning the key. Set it from outside via LiteLLM's `/user/update`:
+
+```bash
+curl -X POST https://llm.example.com/user/update \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "alice@example.com", "max_parallel_requests": 2}'
+```
+
+`null` means unlimited. Keys without a `user_id`, or whose `user_id` has no
+row in the user table (e.g. service keys), are unlimited. The master key is
+always unlimited.
+
+**Mechanics:** pure ASGI middleware. A request counts as finished only when
+the response body is completely sent, an exception occurs, or the client
+disconnects, so streaming (SSE) responses hold their slot until the stream
+ends. With `api_auth` on, the limiter sits inside `IdpJwtToVirtualKey`, so
+IdP-JWT callers are counted under the LiteLLM user of their minted virtual
+key. The key is read in LiteLLM's own precedence order: `x-litellm-api-key`,
+`Authorization: Bearer`, `api-key`, `x-api-key`, `x-goog-api-key`,
+`Ocp-Apim-Subscription-Key`. A custom `general_settings.litellm_key_header_name`
+is not supported: requests authenticated through it are not counted.
+
+Only inference routes count, with and without `/v1`: chat/completions,
+completions, embeddings, responses, messages, images/*, audio/*, rerank,
+moderations. On top of this built-in list, the inference entries of LiteLLM's
+`LiteLLMRoutes.llm_api_routes` are added where available (e.g.
+`/engines/{model}/chat/completions`, `/v1/threads/{thread_id}/runs`). The
+rest of that list (model listing, files, batches, `count_tokens`) puts no load
+on the GPUs and is not counted. Provider pass-through routes (`/anthropic/*`,
+`/bedrock/*`, ...) are not counted either. Dashboard, admin, health and
+`/my-sso` paths are never counted.
+
+At the limit the request is rejected immediately with HTTP 429 (no
+queueing), `Retry-After: 1` and the body
+`{"error": {"message": ..., "type": "rate_limit_error", "code": "429"}}`.
+Each admitted or rejected request logs one line with `user_id`, current
+count and limit.
+
+**Limitation: single process / single replica only.** The counter is an
+in-process dict. It is only correct with one process (`replicas: 1` and a
+single uvicorn worker). With N replicas or workers the effective limit is N
+times the configured one. There is no Redis support.
 
 ## Security
 

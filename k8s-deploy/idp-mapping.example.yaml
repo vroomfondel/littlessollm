@@ -64,3 +64,12 @@ api_auth:
 
   public_prefixes:
     [/health, /my-sso, /sso, /ui, /docs, /openapi.json, /get_image, /favicon, /.well-known]
+
+# --- Per-user parallel limit (single process / replicas: 1 only) ---
+# Caps in-flight LLM requests per LiteLLM user across all of the user's keys.
+# The limit itself is LiteLLM_UserTable.max_parallel_requests (set via
+# /user/update), not configured here. Changing "enabled" needs a restart.
+parallel_limit:
+  enabled: true          # default false; false = middleware not registered
+  cache_seconds: 60      # key->user and user->limit cache; limit changes apply after this
+  fail_closed: false     # DB lookup failure: false = let through (warning), true = 503
