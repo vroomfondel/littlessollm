@@ -1,12 +1,13 @@
 # littlessollm — a little SSO for LiteLLM
 
-WIP - not tested at all yet.
+WIP - use at your own risky risk
 
 
 Minimal, **MIT-only**, config-driven OIDC UI-SSO + API-JWT auth add-on for
 [LiteLLM](https://github.com/BerriAI/litellm). No `litellm_enterprise`
 import, no license check bypassed — UI login and API auth run entirely on
-your own code, on top of litellm's MIT core.
+your own code, on top of litellm's MIT core. Optionally caps parallel LLM
+requests per LiteLLM user across all of the user's keys (single replica only).
 
 ```bash
 pip install littlessollm
@@ -14,8 +15,8 @@ littlessollm-entrypoint uvicorn littlessollm.asgi:app --host 0.0.0.0 --port 4000
 ```
 
 Status: alpha — the auth modules (UI-SSO router, API-JWT→virtual-key
-middleware, YAML config/secrets loader, entrypoint wrapper) are
-implemented and unit-tested.
+middleware, per-user parallel limit middleware, YAML config/secrets loader,
+entrypoint wrapper) are implemented and unit-tested.
 
 Project home: <https://github.com/vroomfondel/littlessollm>
 

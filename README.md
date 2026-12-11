@@ -8,7 +8,7 @@
 
 # littlessollm — a little SSO (+ API auth) for LiteLLM
 
-WIP - not tested at all yet.
+WIP - use at your own risky risk
 
 Minimal, **MIT-only**, config-driven OIDC UI-SSO + API-JWT auth add-on for
 [LiteLLM](https://github.com/BerriAI/litellm). Replaces enterprise SSO and
