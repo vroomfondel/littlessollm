@@ -9,9 +9,17 @@
 #      Packages already in the image (fastapi, fastapi-sso, PyJWT, ...) are never
 #      shadowed; requirements whose markers don't apply (Windows, old Python) are
 #      skipped. If anything fails (PyPI unreachable), it still exits with 0.
-#   2. initContainer migrate: `litellm --skip_server_startup` runs the Prisma
+#   2. initContainer install-meteorjson (install-meteorjson.sh): orjson has no
+#      fixed release for CVE-2026-111182/-111186/-111189/-120506, and litellm
+#      parses request bodies with it before key auth. Installs the fork
+#      meteorjson + its shim into /opt/meteorjson and links `orjson` to the
+#      shim there; start.sh puts /opt/meteorjson first on PYTHONPATH, so
+#      `import orjson` returns meteorjson. (A symlink, because .pth files on
+#      PYTHONPATH aren't processed.) If it fails, /opt/meteorjson stays empty
+#      and the image's orjson stays active; the pod starts anyway.
+#   3. initContainer migrate: `litellm --skip_server_startup` runs the Prisma
 #      migrations; the uvicorn start doesn't.
-#   3. Container litellm: start.sh starts `uvicorn littlessollm.asgi:app`,
+#   4. Container litellm: start.sh starts `uvicorn littlessollm.asgi:app`,
 #      or -- if littlessollm isn't importable -- plain `litellm --config ...`.
 #      The API then keeps running, just without the IdP login.
 #
@@ -33,9 +41,11 @@ metadata:
 data:
   start.sh: |
     #!/bin/sh
+    # meteorjson first in both branches (empty dir = image's orjson).
+    export PYTHONPATH=/opt/meteorjson
     if [ -f /opt/lsso/littlessollm/asgi.py ] \
-       && PYTHONPATH=/opt/lsso python3 -c 'import littlessollm.config, littlessollm.sso, littlessollm.auth'; then
-      export PYTHONPATH=/opt/lsso
+       && PYTHONPATH=/opt/meteorjson:/opt/lsso python3 -c 'import littlessollm.config, littlessollm.sso, littlessollm.auth'; then
+      export PYTHONPATH=/opt/meteorjson:/opt/lsso
       exec uvicorn littlessollm.asgi:app --host 0.0.0.0 --port 4000
     fi
     echo "WARN: littlessollm not importable, starting plain litellm without IdP login" >&2
@@ -63,6 +73,18 @@ data:
         print("littlessollm: installing missing requirements", missing)
         subprocess.run(["python3", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-deps", "--target", target, *missing], check=True)
     EOF
+    exit 0
+  install-meteorjson.sh: |
+    #!/bin/sh
+    # Installs $MJ_PACKAGES (meteorjson + orjson shim) into $MJ_TARGET. Never fails the pod:
+    # on error $MJ_TARGET is emptied and the image's orjson stays active.
+    python3 -m ensurepip --upgrade >/dev/null &&
+    python3 -m pip install --quiet --disable-pip-version-check --no-deps --target "$MJ_TARGET" $MJ_PACKAGES &&
+    ln -sfn _meteorjson_orjson/orjson "$MJ_TARGET/orjson" &&
+    PYTHONPATH="$MJ_TARGET" python3 -c 'import orjson, meteorjson; assert orjson is meteorjson; assert orjson.loads(orjson.dumps({"a": [1, "b"]})) == {"a": [1, "b"]}' &&
+    echo "meteorjson active: $MJ_PACKAGES" && exit 0
+    echo "WARN: meteorjson not installed, the image's orjson stays active" >&2
+    find "$MJ_TARGET" -mindepth 1 -delete
     exit 0
 ---
 apiVersion: v1
@@ -100,6 +122,15 @@ spec:
           volumeMounts:
             - {name: lsso, mountPath: /opt/lsso}
             - {name: start, mountPath: /opt/start, readOnly: true}
+        - name: install-meteorjson
+          image: ghcr.io/berriai/litellm-database:main-stable
+          command: ["/bin/sh", "/opt/start/install-meteorjson.sh"]
+          env:
+            - {name: MJ_PACKAGES, value: "meteorjson==3.13.0 meteorjson-orjson==0.1.0"}
+            - {name: MJ_TARGET, value: /opt/meteorjson}
+          volumeMounts:
+            - {name: meteorjson, mountPath: /opt/meteorjson}
+            - {name: start, mountPath: /opt/start, readOnly: true}
         - name: migrate
           image: ghcr.io/berriai/litellm-database:main-stable
           command: ["litellm", "--config", "/app/config.yaml", "--skip_server_startup"]
@@ -128,6 +159,7 @@ spec:
             - {name: config, mountPath: /app/config.yaml, subPath: config.yaml, readOnly: true}
             - {name: idp-mapping, mountPath: /etc/litellm, readOnly: true}
             - {name: lsso, mountPath: /opt/lsso, readOnly: true}
+            - {name: meteorjson, mountPath: /opt/meteorjson, readOnly: true}
             - {name: start, mountPath: /opt/start, readOnly: true}
       volumes:
         - name: config
@@ -135,6 +167,8 @@ spec:
         - name: idp-mapping
           configMap: {name: litellm-idp-mapping}     # see k8s-idp-auth.yaml
         - name: lsso
+          emptyDir: {}
+        - name: meteorjson
           emptyDir: {}
         - name: start
           configMap: {name: litellm-start}

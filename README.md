@@ -261,6 +261,14 @@ make container-local     # local arch only, no push
 make container           # full multi-arch build + push
 ```
 
+The image replaces litellm's `orjson` with the fork
+[`meteorjson`](https://pypi.org/project/meteorjson/) plus the
+`meteorjson-orjson` import shim. orjson has no fixed release for
+CVE-2026-111182/-111186/-111189/-120506, and litellm parses request bodies
+with it before key auth. orjson is uninstalled; `import orjson` resolves to
+meteorjson, and a build-time self-test checks this. Pins:
+`ARG METEORJSON_PACKAGES` in the Dockerfile.
+
 See `repo_scripts/build-container-multiarch.sh` and the config layering in
 `repo_scripts/include.sh` → `include.local.sh` (secrets, gitignored).
 
@@ -286,13 +294,21 @@ Example: [`k8s-deploy/k8s-upstream-initcontainer.yaml`](k8s-deploy/k8s-upstream-
    `tabulate` come from the official image and are never shadowed;
    requirements whose markers don't apply are skipped.
    A failed install (PyPI unreachable) does not fail the pod.
-2. **Init container `migrate`**: `litellm --config /app/config.yaml
+2. **Init container `install-meteorjson`**: replaces the image's
+   vulnerable `orjson` (no fixed release for CVE-2026-111182 and others,
+   see "Container image"). Installs `meteorjson` + `meteorjson-orjson`
+   with `--target /opt/meteorjson` and links `orjson` there to the shim,
+   because `.pth` files on `PYTHONPATH` are not processed. `start.sh` puts
+   `/opt/meteorjson` first on `PYTHONPATH` in both branches. If it fails,
+   the directory stays empty, the image's orjson stays active, and the pod
+   still starts.
+3. **Init container `migrate`**: `litellm --config /app/config.yaml
    --skip_server_startup` runs the Prisma migrations, which the uvicorn
    start below skips.
-3. **Main container**: a small `start.sh` replaces the image's
+4. **Main container**: a small `start.sh` replaces the image's
    `docker/prod_entrypoint.sh` (which only `exec`s `litellm`). If
    `littlessollm` imports, it runs `uvicorn littlessollm.asgi:app` with
-   `PYTHONPATH=/opt/lsso`; otherwise it logs a warning and falls back to
+   `PYTHONPATH=/opt/meteorjson:/opt/lsso`; otherwise it logs a warning and falls back to
    plain `litellm --config ...`. The API keeps serving virtual keys, only
    the IdP login is gone until the next restart with a working install.
 

@@ -37,6 +37,24 @@ WORKDIR /app
 # no need to fetch a static binary from GitHub.
 RUN apk add --no-cache tini
 
+# orjson has no fixed release for CVE-2026-111182/-111186/-111189/-120506
+# (key-cache hash collision in loads(), heap overflows in dumps()), and
+# litellm calls loads() on the request body BEFORE key auth. Replace it
+# with the maintained fork `meteorjson` plus its shim `meteorjson-orjson`.
+# The shim's .pth registers an import hook so `import orjson` returns
+# meteorjson. orjson itself is uninstalled, so it fails closed: if the
+# hook isn't active (e.g. `python -S`), `import orjson` raises an error
+# instead of silently loading the vulnerable copy. Pinned, --no-deps
+# (meteorjson has no runtime deps). The self-test fails the build if the
+# swap didn't work. This sits before our own COPY so code changes don't
+# re-run it. Drop the block once orjson ships a fixed release (> 3.13.0)
+# and the litellm base image carries it.
+ARG METEORJSON_PACKAGES="meteorjson==3.13.0 meteorjson-orjson==0.1.0"
+RUN python3 -m ensurepip --upgrade \
+ && python3 -m pip uninstall --yes orjson \
+ && python3 -m pip install --no-cache-dir --no-deps ${METEORJSON_PACKAGES} \
+ && python3 -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson; assert orjson.loads(orjson.dumps({"a": [1, "b"]})) == {"a": [1, "b"]}; print("orjson -> meteorjson", meteorjson.__version__)'
+
 COPY pyproject.toml README_pypi.md LICENSE.md ./
 COPY littlessollm ./littlessollm
 
