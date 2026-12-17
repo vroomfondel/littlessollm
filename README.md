@@ -36,7 +36,7 @@ litellm's MIT core.
 |---|---|---|
 | **Auth package** | `littlessollm/` | `config.py` (YAML loader + secrets), `sso.py` (UI login router), `auth.py` (API-auth middleware), `parallel_limit.py` (per-user parallel limit middleware), `asgi.py` (no-fork wiring into the real LiteLLM app), `entrypoint.py` (secrets-from-file wrapper). |
 | **Deploy examples** | `k8s-deploy/` | `idp-mapping.example.yaml` (ConfigMap content), `k8s-idp-auth.yaml` (ConfigMap + Secret + Deployment, own image), `k8s-upstream-initcontainer.yaml` (official image + pip install in an init container, no own image). |
-| **Container** | `Dockerfile` | Base = `ghcr.io/berriai/litellm-database`, `littlessollm` installed on top. |
+| **Container** | `Dockerfile` | Base = `ghcr.io/berriai/litellm`, `littlessollm` installed on top. |
 | **Container & CI toolkit** | `repo_scripts/` | Multi-arch (amd64+arm64) image build to ghcr.io + one-time GitHub bootstrap. |
 | **`blurimage.py`** | `repo_scripts/` | Standalone OCR redaction tool (unrelated to the auth add-on, carried along from the repo toolkit). |
 
@@ -219,7 +219,7 @@ stability guarantee — double-check after litellm/fastapi-sso upgrades.
 
 Caps how many LLM requests a LiteLLM user (`user_id`) has in flight at the
 same time, summed over all of that user's virtual keys. LiteLLM (checked
-against 1.110.4) enforces `max_parallel_requests` only per key. The value on
+against 1.114.0) enforces `max_parallel_requests` only per key. The value on
 the user is stored in `LiteLLM_UserTable` but not enforced
 (`parallel_request_limiter_v3` only knows rpm/tpm for the user), so a user
 with three keys gets three times the parallelism. The limit protects the GPU
@@ -301,7 +301,7 @@ keep only the identity→key mapping in the middleware.
 The dev setup uses Python 3.14 (see `Makefile`). The package itself
 declares `requires-python = ">=3.13"` — deliberately lower than the dev
 standard: the actual target environment is
-`ghcr.io/berriai/litellm-database`, which ships (verified) Python 3.13.13,
+`ghcr.io/berriai/litellm`, which ships (verified) Python 3.13.18,
 not 3.14. `pip install` would otherwise fail there on the
 `Requires-Python` check.
 
@@ -315,10 +315,10 @@ make prepare                       # tests + commit-checks (incl. gitleaks)
 
 ## Container image
 
-Base: `ghcr.io/berriai/litellm-database` (Chainguard/Wolfi, `apk`+`uv`
+Base: `ghcr.io/berriai/litellm` (Chainguard/Wolfi, `apk`+`uv`
 venv, no Debian/apt). Deliberately not rebuilt on a standard Python image:
-**all** official litellm images (including the non-DB variant) run on
-Wolfi, and the "-database" variant additionally bundles a ready-made
+**all** official litellm images run on
+Wolfi, and the image additionally bundles a ready-made
 Prisma client generation + Node-built admin UI — rebuilding that ourselves
 would duplicate exactly the litellm-internal build pipeline this project
 is designed not to fork. `LITELLM_VERSION` is instead determined **live**:
@@ -357,7 +357,7 @@ k8s example deployment: [`k8s-deploy/k8s-idp-auth.yaml`](k8s-deploy/k8s-idp-auth
 ## Variant: official image + init container (no own image)
 
 Instead of `ghcr.io/vroomfondel/littlessollm`, run the official
-`ghcr.io/berriai/litellm-database` and install `littlessollm` from PyPI at
+`ghcr.io/berriai/litellm` and install `littlessollm` from PyPI at
 every pod start. No own image build, no version lag behind LiteLLM: the
 LiteLLM version is whatever the official tag points to (e.g. a floating
 `main-stable`, updated by Keel or similar).

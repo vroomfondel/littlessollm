@@ -1,5 +1,5 @@
 # k8s-upstream-initcontainer.yaml
-# Variant without an own image: official ghcr.io/berriai/litellm-database;
+# Variant without an own image: official ghcr.io/berriai/litellm;
 # littlessollm is pip-installed from PyPI into an emptyDir on every pod start.
 #
 # Flow inside the pod:
@@ -114,16 +114,16 @@ spec:
     spec:
       initContainers:
         - name: install-littlessollm
-          image: ghcr.io/berriai/litellm-database:main-stable
+          image: ghcr.io/berriai/litellm:main-stable
           command: ["/bin/sh", "/opt/start/install.sh"]
           env:
-            - {name: LSSO_PACKAGE, value: "littlessollm>=0.0.10"}
+            - {name: LSSO_PACKAGE, value: "littlessollm>=0.0.12"}
             - {name: LSSO_TARGET, value: /opt/lsso}
           volumeMounts:
             - {name: lsso, mountPath: /opt/lsso}
             - {name: start, mountPath: /opt/start, readOnly: true}
         - name: install-meteorjson
-          image: ghcr.io/berriai/litellm-database:main-stable
+          image: ghcr.io/berriai/litellm:main-stable
           command: ["/bin/sh", "/opt/start/install-meteorjson.sh"]
           env:
             - {name: MJ_PACKAGES, value: "meteorjson==3.13.0 meteorjson-orjson==0.1.0"}
@@ -132,14 +132,14 @@ spec:
             - {name: meteorjson, mountPath: /opt/meteorjson}
             - {name: start, mountPath: /opt/start, readOnly: true}
         - name: migrate
-          image: ghcr.io/berriai/litellm-database:main-stable
+          image: ghcr.io/berriai/litellm:main-stable
           command: ["litellm", "--config", "/app/config.yaml", "--skip_server_startup"]
           envFrom: [{secretRef: {name: litellm-env}}]
           volumeMounts:
             - {name: config, mountPath: /app/config.yaml, subPath: config.yaml, readOnly: true}
       containers:
         - name: litellm
-          image: ghcr.io/berriai/litellm-database:main-stable
+          image: ghcr.io/berriai/litellm:main-stable
           command: ["/bin/sh", "/opt/start/start.sh"]
           args: []
           ports: [{name: http, containerPort: 4000}]

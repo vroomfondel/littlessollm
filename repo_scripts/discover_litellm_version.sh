@@ -1,13 +1,13 @@
 #!/bin/bash
 # discover_litellm_version.sh
 #
-# Prints the newest litellm-database release tag (highest vX.Y.Z) on ghcr.io
+# Prints the newest litellm release tag (highest vX.Y.Z) on ghcr.io
 # to stdout, or nothing (+ exit 1) if the registry is unreachable or no
 # vX.Y.Z tag is found. Shared by build-container-multiarch.sh and
 # .github/workflows/buildmultiarchandpush.yml, so local builds and CI can
 # never drift onto different litellm versions.
 #
-# ghcr.io/berriai/litellm-database is a public package, so an anonymous
+# ghcr.io/berriai/litellm is a public package, so an anonymous
 # registry token is enough.
 #
 # Deliberately the newest release, not the one behind the floating
@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-token="$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:berriai/litellm-database:pull" \
+token="$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:berriai/litellm:pull" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')"
 [[ -n "${token}" ]] || exit 1
 
@@ -36,7 +36,7 @@ python3 -c "
 import json, re, urllib.request
 
 token = '${token}'
-base = 'https://ghcr.io/v2/berriai/litellm-database'
+base = 'https://ghcr.io/v2/berriai/litellm'
 url = f'{base}/tags/list?n=1000'
 tags = []
 for _ in range(50):

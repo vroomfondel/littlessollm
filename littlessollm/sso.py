@@ -12,6 +12,7 @@ Do not set any of ``MICROSOFT_CLIENT_ID`` / ``GOOGLE_CLIENT_ID`` /
 """
 
 import html
+import inspect
 import os
 import time
 from dataclasses import dataclass
@@ -387,7 +388,9 @@ async def ui_config_with_sso(request: Request) -> Any:
     from litellm.proxy.discovery_endpoints.ui_discovery_endpoints import get_ui_config
 
     auto = _auto_redirect_wanted() and PASSWORD_LOGIN_COOKIE not in request.cookies
-    return (await get_ui_config()).model_copy(update={"sso_configured": True, "auto_redirect_to_sso": auto})
+    # LiteLLM >= 1.111 takes the request, older versions take no argument
+    base = await (get_ui_config(request) if inspect.signature(get_ui_config).parameters else get_ui_config())
+    return base.model_copy(update={"sso_configured": True, "auto_redirect_to_sso": auto})
 
 
 def _secure_cookies() -> bool:

@@ -33,7 +33,7 @@ LITELLM_VERSION="${LITELLM_VERSION:-}"
 if [[ -n "${LITELLM_VERSION}" ]]; then
   echo "==> LITELLM_VERSION pinned via env: ${LITELLM_VERSION}"
 else
-  echo "==> Discovering newest litellm-database release on ghcr.io..."
+  echo "==> Discovering newest litellm release on ghcr.io..."
   LITELLM_VERSION="$("${SCRIPT_DIR}/discover_litellm_version.sh" || true)"
   if [[ -n "${LITELLM_VERSION}" ]]; then
     echo "==> Discovered LITELLM_VERSION=${LITELLM_VERSION}"
@@ -46,7 +46,7 @@ readonly LITELLM_VERSION
 # Tag of our own image: named after the litellm version it bundles, so it's
 # visible without pulling/inspecting. No python/debian axis here (unlike a
 # from-scratch python-base image): the Dockerfile is FROM
-# ghcr.io/berriai/litellm-database, which fixes that for us. Plain :latest if
+# ghcr.io/berriai/litellm, which fixes that for us. Plain :latest if
 # the version is unknown (discovery failed AND no env pin).
 if [[ -n "${LITELLM_VERSION}" ]]; then
   IMAGE_TAG="litellm-${LITELLM_VERSION#main-}"

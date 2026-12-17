@@ -19,8 +19,8 @@
 # there's a one-way flow (script decides -> Dockerfile receives), not the
 # other way round. It also tags our own image to match (plus a floating
 # :latest alias) — see that script for details.
-ARG LITELLM_VERSION=v1.110.4
-FROM ghcr.io/berriai/litellm-database:${LITELLM_VERSION}
+ARG LITELLM_VERSION=v1.114.0
+FROM ghcr.io/berriai/litellm:${LITELLM_VERSION}
 
 # Re-declare after FROM (ARG scope resets per build stage) so the value
 # survives into ENV below — exposed at runtime for introspection

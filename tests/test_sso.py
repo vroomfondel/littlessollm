@@ -50,3 +50,34 @@ def test_session_cookie_is_readable_by_dashboard(monkeypatch: pytest.MonkeyPatch
     assert cookie.startswith("token=jwt;")
     assert "httponly" not in cookie.lower()
     assert "secure" in cookie.lower()
+
+
+@pytest.mark.parametrize("takes_request", [False, True])
+async def test_ui_config_with_sso_supports_both_get_ui_config_signatures(
+    monkeypatch: pytest.MonkeyPatch, takes_request: bool
+) -> None:
+    import sys
+    import types
+
+    from pydantic import BaseModel
+    from starlette.requests import Request
+
+    class Cfg(BaseModel):
+        sso_configured: bool = False
+        auto_redirect_to_sso: bool = False
+
+    async def old() -> Cfg:
+        return Cfg()
+
+    async def new(request: Request) -> Cfg:
+        return Cfg()
+
+    mod = types.ModuleType("litellm.proxy.discovery_endpoints.ui_discovery_endpoints")
+    mod.get_ui_config = new if takes_request else old  # type: ignore[attr-defined]
+    for name in ("litellm", "litellm.proxy", "litellm.proxy.discovery_endpoints"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, mod.__name__, mod)
+    monkeypatch.setattr(sso, "_auto_redirect_wanted", lambda: False)
+
+    result = await sso.ui_config_with_sso(Request({"type": "http", "headers": []}))
+    assert result.sso_configured is True
