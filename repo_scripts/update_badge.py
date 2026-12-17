@@ -96,17 +96,21 @@ def main() -> None:
 
     # Load the previous history from the gist
     gist = g_gist.get_gist(gist_id)
-    history = {}
+    history: dict[str, dict[str, int]] = {}
 
-    try:
-        if history_filename in gist.files:
-            content = gist.files[history_filename].content
-            history = json.loads(content)
-            print("Loaded existing history.")
-        else:
-            print("No history found, starting fresh.")
-    except Exception as e:
-        print(f"Error loading history: {e}")
+    # Only a genuinely missing file may start fresh. If the history exists but is unreadable (empty/truncated/broken
+    # JSON), abort - otherwise gist.edit() below would overwrite the stored total with just the last 14 days.
+    if history_filename in gist.files:
+        content = gist.files[history_filename].content
+        if not content:
+            raise RuntimeError(f"History {history_filename} exists in the gist but has no content - aborting.")
+        loaded = json.loads(content)
+        if not isinstance(loaded, dict):
+            raise RuntimeError(f"History {history_filename} has an unexpected format ({type(loaded).__name__}).")
+        history = loaded
+        print(f"Loaded existing history ({len(history)} entries).")
+    else:
+        print("No history found, starting fresh.")
 
     # --- 3. MERGE DATA ---
     # Use the timestamp as key to avoid duplicates
