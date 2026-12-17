@@ -16,6 +16,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # job level: a skipped run (failed tests) must not cancel a running build; a newer build cancels an older one
+    concurrency:
+      group: ${{ github.workflow }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@v7
