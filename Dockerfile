@@ -30,6 +30,9 @@ ENV LITELLM_VERSION=${LITELLM_VERSION}
 
 WORKDIR /app
 
+# The base image runs as 65532, apk and pip into /app/.venv need root
+USER root
+
 # tini: PID 1 init — correct SIGTERM/SIGINT forwarding + zombie reaping in
 # containers (Linux gives PID 1 special signal-disposition treatment that
 # plain uvicorn doesn't handle correctly on its own). The base image is
@@ -96,6 +99,8 @@ ARG GH_SHA=gh_sha_is_undefined
 ENV GITHUB_SHA=${GH_SHA}
 ARG BUILDTIME=buildtime_is_undefined
 ENV BUILDTIME=${BUILDTIME}
+
+USER 65532:65532
 
 # tini -g (process-group signaling): littlessollm-entrypoint runs uvicorn as
 # a *subprocess* (not via exec — tini itself now owns the PID-1/zombie-reaping
