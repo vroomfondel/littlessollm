@@ -11,6 +11,8 @@ on:
 jobs:
   setup:
     runs-on: ubuntu-latest
+    outputs:
+      python-version: ${{ steps.python.outputs.python-version }}
     steps:
       - name: checkout code
         uses: actions/checkout@v7
@@ -51,7 +53,8 @@ jobs:
         id: python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          # exact version from setup: runner images can differ in the patch version, which misses the venv cache
+          python-version: ${{ needs.setup.outputs.python-version }}
 
       - name: restore venv
         uses: actions/cache/restore@v6
@@ -77,7 +80,8 @@ jobs:
         id: python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          # exact version from setup: runner images can differ in the patch version, which misses the venv cache
+          python-version: ${{ needs.setup.outputs.python-version }}
 
       - name: restore venv
         uses: actions/cache/restore@v6
